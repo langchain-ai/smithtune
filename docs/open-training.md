@@ -121,6 +121,12 @@ not provision hardware. CPU is supported only for the small pipeline test profil
 - **Live CPU pipeline:** the 0.8B test profile completed SageMaker training,
   export, collection, in-job replay generation and local judging/publication
   to LangSmith. Evaluation-only jobs also resumed saved answers.
+- **Live token path:** with version-2 bundles the 0.8B CPU profile reproduced
+  its earlier training and validation losses exactly, and Qwen3.5-9B on
+  `ml.g7.2xlarge` matched its earlier run within GPU noise with the same peak
+  memory. Both jobs answered replay cases from prompt token IDs, and the answers
+  were parsed, judged and published locally. Neither exercises merging, because
+  Qwen3.5 targets do not nest.
 
 ## What still needs testing
 
