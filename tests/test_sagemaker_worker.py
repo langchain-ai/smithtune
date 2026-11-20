@@ -263,7 +263,13 @@ def test_bundle_device_and_pinned_test_profile_weights_drive_a_cpu_run(tmp_path,
 def _run_worker(tmp_path, monkeypatch, *, input_dir, name):
     import smithtune.training.hf_sft as worker
 
-    monkeypatch.setattr(transformers.AutoModelForImageTextToText, "from_pretrained", lambda *_args, **_kwargs: tiny_qwen())
+    def load_model(name, **_kwargs):
+        model = tiny_qwen()
+        model.config._name_or_path = name  # recorded in the adapter config, which collection checks
+        model.name_or_path = name
+        return model
+
+    monkeypatch.setattr(transformers.AutoModelForImageTextToText, "from_pretrained", load_model)
 
     class Tokenizer:
         def save_pretrained(self, path):
@@ -330,3 +336,43 @@ def test_version_one_bundle_is_still_rendered_by_the_worker(tmp_path, monkeypatc
     assert result["training_examples"]["source"] == "rendered_in_worker"
     assert result["training_examples"]["single_pass"] is False
     assert result["max_sequence_tokens"] == 5
+
+
+def test_result_records_engine_throughput_and_base_versus_tuned_heldout_loss(tmp_path, monkeypatch):
+    import math
+
+    from smithtune.artifacts import _json_dump, _load_json
+    from smithtune.providers import sagemaker
+    from smithtune.training.contracts import read_result, verify_artifact, write_artifact_manifest
+    from tests.test_sagemaker import FakeAWS, config, nested_renderer, prepared, write_token_cache
+
+    model = prepared(tmp_path)
+    write_token_cache(tmp_path, model, renderer=nested_renderer())
+    settings = sagemaker.SageMakerSFTSettings(aws=config(), max_epochs=2, batch_size=1, learning_rate=0.05, trainer_backend="torch")
+    sagemaker.SageMakerProvider(session_factory=lambda _: FakeAWS()).train(tmp_path, tmp_path / "run", "sft-test", settings, confirm=True)
+    result = _run_worker(tmp_path, monkeypatch, input_dir=tmp_path / "run/input", name="v2")
+    assert result["schema_version"] == 2 and result["engine"] == {"name": "hf-peft", "contract": 2}
+    assert result["parity"] == {"status": "same_engine"}
+    heldout = result["heldout"]
+    assert heldout["split"] == "validation" and heldout["tokens"] == result["epochs"][0]["validation_target_tokens"] == 2
+    assert heldout["tuned_loss"] == result["best_validation_loss"]
+    assert math.isfinite(heldout["base_loss"]) and heldout["base_loss"] != heldout["tuned_loss"]
+    assert all(record["train_seconds"] >= 0 and record["validation_seconds"] >= 0 for record in result["epochs"])
+    # The export on disk is what collection verifies.
+    exported = tmp_path / "model-v2"
+    verified, _spec = verify_artifact(exported)
+    assert verified["heldout"] == heldout
+
+    def rewrite(**changes):
+        _json_dump(exported / "result.json", {key: value for key, value in (verified | changes).items() if value is not None})
+        write_artifact_manifest(exported)
+
+    for changes in ({"engine": {"name": "miles", "contract": 2}}, {"engine": None}, {"heldout": None}, {"parity": {"status": "unknown"}},
+                    {"heldout": heldout | {"base_loss": float("nan")}}, {"heldout": heldout | {"tuned_loss": True}}):
+        rewrite(**changes)
+        with pytest.raises(PipelineError, match="version-2 export needs"):
+            read_result(exported)
+    # A version-1 export has none of these fields and still verifies.
+    rewrite(schema_version=1, engine=None, heldout=None, parity=None)
+    assert verify_artifact(exported)[0]["schema_version"] == 1
+    assert "heldout" not in _load_json(exported / "result.json")

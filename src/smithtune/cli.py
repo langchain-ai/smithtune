@@ -573,7 +573,7 @@ def _run_fireworks_evaluation(args):
 
 def _run_sagemaker_evaluation(args):
     """Judge and publish the answers a SageMaker job generated; nothing is sampled here."""
-    from smithtune.providers.sagemaker.sampling import PrecomputedSampler, checkpoint_from_run
+    from smithtune.providers.sagemaker.sampling import PrecomputedSampler, checkpoint_from_run, require_comparable_adapter
 
     if args.serving_mode not in (None, "sampler") or any(value is not None for value in (
         args.model_id, args.deployment_id, args.max_seq_len, args.tuned_model, args.accelerator,
@@ -608,6 +608,7 @@ def _run_sagemaker_evaluation(args):
         )
     if args.base_model not in (None, model.base_model):
         raise PipelineError("SageMaker replay compares the adapter with its own base model")
+    require_comparable_adapter(artifact_dir)
     if not args.confirm:
         raise PipelineError("judge inference requires --confirm")
     replay_evaluation.validate_judge_credentials(args.judge_model)

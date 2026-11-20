@@ -27,6 +27,9 @@ EVALUATION_REQUEST_FILE = "evaluation/requests.jsonl"
 # Version 2 ships rendered token files; a version-1 bundle is rendered by the worker.
 BUNDLE_SCHEMA_VERSION = 2
 TOKEN_BUNDLE_FILES = TOKEN_FILES
+# same_engine: training and generation share one forward path. passed/failed: a
+# separate serving engine did or did not reproduce the trainer's held-out losses.
+PARITY_STATUSES = ("same_engine", "passed", "failed")
 LORA_TARGET_SETS = dict(ENGINE.lora_target_sets)
 LORA_TARGET_MODULES = LORA_TARGET_SETS["attention"]
 LOSS_IMPLEMENTATION = ENGINE.loss
@@ -153,8 +156,16 @@ def artifact_files(directory: Path) -> dict[str, str]:
 
 def read_result(directory: Path) -> tuple[dict, ModelSpec]:
     result = _load_json(directory / "result.json")
-    if not isinstance(result, dict) or result.get("schema_version") != 1 or result.get("artifact_type") != "peft_lora_adapter":
-        raise PipelineError("expected a version-1 SmithTune LoRA export")
+    if (not isinstance(result, dict) or result.get("schema_version") not in (1, 2)
+            or result.get("artifact_type") != "peft_lora_adapter"):
+        raise PipelineError("expected a version-1 or version-2 SmithTune LoRA export")
+    if result["schema_version"] == 2:
+        heldout, parity = result.get("heldout"), result.get("parity")
+        if (result.get("engine") != ENGINE.identity() or not isinstance(heldout, dict) or not isinstance(parity, dict)
+                or any(isinstance(heldout.get(name), bool) or not isinstance(heldout.get(name), (int, float))
+                       or not math.isfinite(heldout[name]) for name in ("base_loss", "tuned_loss"))
+                or parity.get("status") not in PARITY_STATUSES):
+            raise PipelineError("version-2 export needs its engine, held-out losses and parity status")
     try:
         spec = ModelSpec(**result["model"])
         spec.validate()

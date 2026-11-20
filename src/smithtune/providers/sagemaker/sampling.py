@@ -34,6 +34,23 @@ def checkpoint_from_run(data_dir: Path, run_dir: Path) -> tuple[Any, str, Path, 
     return model, checkpoint_identity(result["run_id"], result["best_epoch"]), artifact_dir, summary
 
 
+def require_comparable_adapter(artifact_dir: Path) -> None:
+    """Refuse a base-versus-tuned comparison that cannot show tuning.
+
+    An adapter the engine ignored scores exactly like the base on held-out data,
+    and a serving engine that failed parity may have ignored it while generating.
+    Version-1 exports recorded neither and are not checked.
+    """
+    result, _spec = verify_artifact(Path(artifact_dir))
+    if result["schema_version"] < 2:
+        return
+    if result["parity"]["status"] == "failed":
+        raise PipelineError("serving did not reproduce the trainer's held-out losses; the saved answers cannot be compared")
+    if result["heldout"]["tuned_loss"] == result["heldout"]["base_loss"]:
+        raise PipelineError("the tuned adapter has the same held-out loss as the base model; "
+                            "a base-versus-tuned comparison would measure nothing")
+
+
 def read_evaluation_summary(artifact_dir: Path) -> dict:
     """Evaluation outcome recorded by the job, separate from training success."""
     path = Path(artifact_dir) / "evaluation/evaluation.json"

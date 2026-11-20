@@ -26,7 +26,9 @@ def _collected_artifacts(target: Path, result: dict) -> dict:
     }
     return {"status": "verified", "artifact_dir": str(target), "source_run_id": result["run_id"],
             "training": {"status": "complete", "best_epoch": result.get("best_epoch"),
-                         "best_validation_loss": result.get("best_validation_loss")},
+                         "best_validation_loss": result.get("best_validation_loss"),
+                         # Base and tuned loss on the same validation tokens; absent in version-1 exports.
+                         "heldout": result.get("heldout")},
             "evaluation": result.get("evaluation", {"status": "not_requested"}), "artifacts": artifacts}
 
 

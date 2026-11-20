@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import random
 import re
 import shutil
+import time
 
 from smithtune.artifacts import _json_dump, _load_json
 from smithtune.providers.base import ModelSpec, PipelineError
@@ -290,6 +291,7 @@ def train_loop(model, train_rows: list[list[Example]], validation_rows: list[lis
         examples = [item for row in ordered for item in row]
         model.train()
         train_sum = train_count = 0
+        epoch_started = time.monotonic()
         for start in range(0, len(examples), settings.batch_size):
             group = examples[start:start + settings.batch_size]
             denominator = sum(example.active_tokens for example in group)
@@ -304,6 +306,7 @@ def train_loop(model, train_rows: list[list[Example]], validation_rows: list[lis
             optimizer.step()
             steps += 1
             print(json.dumps({"smithtune_event": "optimizer_step", "step": steps}), flush=True)
+        validation_started = time.monotonic()
         model.eval()
         val_sum = val_count = 0
         with torch.no_grad():
@@ -324,6 +327,8 @@ def train_loop(model, train_rows: list[list[Example]], validation_rows: list[lis
             "epoch": epoch, "train_loss": train_sum / train_count, "validation_loss": validation_loss,
             "optimizer_steps": steps, "new_best": improved, "train_target_tokens": train_count,
             "validation_target_tokens": val_count,
+            "train_seconds": round(validation_started - epoch_started, 3),
+            "validation_seconds": round(time.monotonic() - validation_started, 3),
         }
         history.append(record)
         state = {
@@ -340,6 +345,20 @@ def train_loop(model, train_rows: list[list[Example]], validation_rows: list[lis
         if settings.early_stopping_patience is not None and stale_epochs >= settings.early_stopping_patience:
             break
     return {"best_epoch": best_epoch, "best_validation_loss": best_loss, "epochs": history, "optimizer_steps": steps}
+
+
+def heldout_loss(model, validation_rows: list[list[Example]], device) -> tuple[float, int]:
+    """Token-weighted validation loss of the model as it stands, and the tokens it covers."""
+    import torch
+
+    model.eval()
+    total = count = 0
+    with torch.no_grad():
+        for row in validation_rows:
+            for example in row:
+                total += float(_loss(model, example, device)) * example.active_tokens
+                count += example.active_tokens
+    return total / count, count
 
 
 def run(input_dir: Path, model_dir: Path, checkpoint_dir: Path, *, device: str | None = None,
@@ -406,13 +425,27 @@ def run(input_dir: Path, model_dir: Path, checkpoint_dir: Path, *, device: str |
                        tokenizer=renderer.tokenizer, output_dir=checkpoint_dir / "trainer")
     else:
         result = train_loop(model, train_rows, validation_rows, settings, device=device, on_epoch=save_epoch)
+    # The same validation data without the adapter: a tuned model that scores
+    # exactly like its base would make any later comparison meaningless.
+    report_stage("base_validation")
+    with model.disable_adapter():
+        base_loss, heldout_tokens = heldout_loss(model, validation_rows, device)
+    train_tokens = sum(len(item.input_ids) for group in train_rows for item in group)
+    for record in result["epochs"]:
+        if record.get("train_seconds"):
+            record["train_tokens_per_second"] = round(train_tokens / record["train_seconds"], 1)
     report_stage("exporting")
     best = checkpoint_dir / f"epoch-{result['best_epoch']}" / "adapter"
     shutil.copytree(best, model_dir / "adapter")
     renderer.tokenizer.save_pretrained(model_dir / "tokenizer")
     base.config.save_pretrained(model_dir / "base_config")
     result.update({
-        "provider": spec.provider, "schema_version": 1, "run_id": bundle["run_id"],
+        "provider": spec.provider, "schema_version": 2, "run_id": bundle["run_id"],
+        "engine": ENGINE.identity(),
+        "heldout": {"split": "validation", "tokens": heldout_tokens, "base_loss": base_loss,
+                    "tuned_loss": result["best_validation_loss"]},
+        # Training and answer generation share one forward path in this worker.
+        "parity": {"status": "same_engine"},
         "base_model": spec.base_model, "base_model_revision": model_revision(spec),
         "artifact_type": "peft_lora_adapter", "adapter_path": "adapter",
         "bundle": bundle, "model": _load_json(input_dir / "prepared" / "manifest.json")["model"],
@@ -427,7 +460,7 @@ def run(input_dir: Path, model_dir: Path, checkpoint_dir: Path, *, device: str |
             "single_pass": bundle["schema_version"] == 2 and settings.single_pass,
             "train_sequences": sum(len(group) for group in train_rows),
             "validation_sequences": sum(len(group) for group in validation_rows),
-            "train_tokens": sum(len(item.input_ids) for group in train_rows for item in group),
+            "train_tokens": train_tokens,
         },
         "peak_cuda_memory_bytes": 0 if device == "cpu" else torch.cuda.max_memory_allocated(),
         "evaluation": {"status": "not_requested"} if evaluation is None else {"status": "pending"},

@@ -376,3 +376,36 @@ def test_bundle_without_requests_is_rendered_and_parsed_in_the_job_as_before(sta
     assert result["evaluation"] == {"status": "complete", "completed": 4, "total": 4}
     records = _load_jsonl(output / "evaluation/predictions.jsonl")
     assert all(record["schema_version"] == 2 and record["candidate"]["content"] == "token5" for record in records)
+
+
+def test_evaluation_refuses_to_publish_when_the_adapter_shows_no_effect_or_parity_failed(staged, monkeypatch):
+    from smithtune.providers.sagemaker.sampling import require_comparable_adapter
+    from smithtune.training.contracts import write_artifact_manifest
+
+    stopping_generation(monkeypatch)
+    output = staged.data / "model"
+    worker.run(staged.run / "input", output, staged.data / "checkpoints", device="cpu")
+    finish_job(staged, output)
+    collected = collect(staged.run, provider=staged.provider)
+    heldout = collected["training"]["heldout"]
+    assert heldout["base_loss"] != heldout["tuned_loss"] and heldout["tokens"] > 0
+    artifact = staged.run / "artifact"
+    require_comparable_adapter(artifact)
+    original = _load_json(artifact / "result.json")
+    args = cli._parser().parse_args(["evaluate", "--provider", "sagemaker", "--data-dir", str(staged.data),
+                                     "--run-dir", str(staged.run), "--confirm"])
+    args.output_dir = staged.data / "replay"
+
+    def rewrite(result):
+        _json_dump(artifact / "result.json", result)
+        write_artifact_manifest(artifact)
+
+    rewrite(original | {"heldout": heldout | {"tuned_loss": heldout["base_loss"]}})
+    with pytest.raises(PipelineError, match="same held-out loss as the base model"):
+        cli._run_sagemaker_evaluation(args)
+    rewrite(original | {"parity": {"status": "failed"}})
+    with pytest.raises(PipelineError, match="did not reproduce the trainer"):
+        cli._run_sagemaker_evaluation(args)
+    # Exports from before these fields existed are compared as they always were.
+    rewrite({key: value for key, value in original.items() if key not in ("engine", "heldout", "parity")} | {"schema_version": 1})
+    require_comparable_adapter(artifact)
