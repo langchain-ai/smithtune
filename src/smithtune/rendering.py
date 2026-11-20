@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from importlib import metadata
 from typing import Any
 
@@ -161,6 +161,54 @@ def render_fireworks_target(target, renderer, *, include_loss_mask=False, reduct
     result = render_messages_to_datums(messages, renderer=renderer, train_on_what="last_assistant_message",
                                       tools=target["tools"], include_loss_mask=include_loss_mask, reduction=reduction)
     return result if isinstance(result, list) else [result]
+
+
+@dataclass(frozen=True)
+class TokenSequence:
+    """One trainer sequence and the lengths of the per-target datums merged into it."""
+
+    token_ids: list[int]
+    token_weights: list[float]
+    datum_ends: list[int]
+
+
+def coalesce_nested_datums(datums: list[Any]) -> list[TokenSequence]:
+    """Merge one conversation's consecutive datums while each is a prefix of the next.
+
+    A causal model scores a position from the tokens before it, so one pass over
+    the longest datum with every target's loss gives the same token-level losses
+    as the separate datums. A datum joins the previous one only when it repeats
+    those tokens exactly and puts no loss on them; anything else, such as changed
+    tools or a template that rewrites history, starts a new sequence.
+    """
+    sequences: list[TokenSequence] = []
+    current: TokenSequence | None = None
+    for datum in datums:
+        tokens = list(datum.token_ids)
+        weights = [float(weight) for weight in datum.token_weights]
+        if not tokens or len(tokens) != len(weights):
+            raise PipelineError("rendered tokens and loss weights must have equal nonzero length")
+        if current is not None:
+            size = len(current.token_ids)
+            if size < len(tokens) and tokens[:size] == current.token_ids and not any(weights[:size]):
+                current = TokenSequence(tokens, current.token_weights + weights[size:], [*current.datum_ends, len(tokens)])
+                continue
+            sequences.append(current)
+        current = TokenSequence(tokens, weights, [len(tokens)])
+    if current is not None:
+        sequences.append(current)
+    return sequences
+
+
+def expand_token_sequence(sequence: TokenSequence) -> list[TokenSequence]:
+    """Return the per-target datums a sequence was merged from, in order."""
+    datums = []
+    start = 0
+    for end in sequence.datum_ends:
+        weights = [0.0] * start + sequence.token_weights[start:end]
+        datums.append(TokenSequence(sequence.token_ids[:end], weights, [end]))
+        start = end
+    return datums
 
 
 def validate_reasoning_support(model: ModelSpec) -> None:
