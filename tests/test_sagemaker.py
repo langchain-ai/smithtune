@@ -545,3 +545,30 @@ def test_cli_rendering_switch_is_sagemaker_only(tmp_path):
             cli._settings_from_args(args)
     with pytest.raises(PipelineError, match="single_pass"):
         aws.SageMakerSFTSettings(aws=config(), single_pass="yes").validate()
+
+
+def test_engine_profile_drives_models_targets_and_bundle_identity(tmp_path):
+    from smithtune.training import contracts
+    from smithtune.training.engines import HF_PEFT
+
+    assert HF_PEFT.identity() == {"name": "hf-peft", "contract": 2} and HF_PEFT.max_instances == 1
+    assert set(aws.MODEL_SPECS) == set(HF_PEFT.models) == {"qwen3p5-9b", "qwen3p5-0p8b-test"}
+    assert all(spec.provider == "sagemaker" for spec in aws.MODEL_SPECS.values())
+    # The names the worker and its tests already use are views of the profile.
+    assert dict(HF_PEFT.lora_target_sets) == contracts.LORA_TARGET_SETS
+    assert dict(HF_PEFT.weight_revisions) == contracts.MODEL_REVISIONS
+    assert contracts.CPU_TRAINING_PROFILES == HF_PEFT.cpu_models == {"qwen3p5-0p8b-test"}
+    assert HF_PEFT.loss == contracts.LOSS_IMPLEMENTATION
+    with pytest.raises(PipelineError, match="unsupported open-training worker profile"):
+        HF_PEFT.weight_revision("glm-5p3-flash")
+    prepared(tmp_path)
+    run = tmp_path / "run"
+    provider = aws.SageMakerProvider(session_factory=lambda _: FakeAWS())
+    provider.train(tmp_path, run, "sft-test", aws.SageMakerSFTSettings(aws=config()), confirm=True)
+    bundle_path = run / "input/bundle.json"
+    bundle = _load_json(bundle_path)
+    assert bundle["engine"] == _load_json(run / "plan.json")["engine"] == HF_PEFT.identity()
+    for engine in ({"name": "miles", "contract": 2}, {"name": "hf-peft", "contract": 3}, None):
+        _json_dump(bundle_path, bundle | {"engine": engine})
+        with pytest.raises(PipelineError, match="different training engine"):
+            read_bundle(run / "input")

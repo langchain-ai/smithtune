@@ -9,24 +9,17 @@ from pathlib import Path
 from smithtune.artifacts import _json_dump, _load_json, _load_jsonl
 from smithtune.models import resolve_prepared_model
 from smithtune.providers.base import CommonSFTSettings, ModelSpec, PipelineError
-from smithtune.providers.baseten.provider import MODEL_SPECS as BASETEN_MODELS
+from smithtune.training.engines import HF_PEFT
 from smithtune.training.tokens import TOKEN_FILES
 
-QWEN3P5_9B = BASETEN_MODELS["qwen3p5-9b"]
-# The 0.8B checkpoint shares the 9B's tokenizer, chat template and vocabulary;
-# only the weights differ. It exists for CPU pipeline tests, not as a target.
-WORKER_MODELS = {
-    "qwen3p5-9b": QWEN3P5_9B,
-    "qwen3p5-0p8b-test": replace(QWEN3P5_9B, name="qwen3p5-0p8b-test", base_model="Qwen/Qwen3.5-0.8B"),
-}
-# Pinned base-weight commits. The tokenizer revision pins rendering; the weights
-# of a test profile come from another repository and commit.
-MODEL_REVISIONS = {
-    "qwen3p5-9b": QWEN3P5_9B.tokenizer_revision,
-    "qwen3p5-0p8b-test": "2fc06364715b967f1860aea9cf38778875588b17",
-}
-CPU_TRAINING_PROFILES = frozenset({"qwen3p5-0p8b-test"})
-WORKER_DEVICES = ("cpu", "cuda:0")
+# The engine this module's worker implements. These names predate the engine
+# profile and remain the worker's view of it.
+ENGINE = HF_PEFT
+WORKER_MODELS = dict(ENGINE.models)
+QWEN3P5_9B = WORKER_MODELS["qwen3p5-9b"]
+MODEL_REVISIONS = dict(ENGINE.weight_revisions)
+CPU_TRAINING_PROFILES = ENGINE.cpu_models
+WORKER_DEVICES = ENGINE.devices
 PREPARED_FILES = ("manifest.json", "train.jsonl", "validation.jsonl", "test.jsonl")
 OPTIONAL_BUNDLE_FILES = ("evaluation/cases.jsonl", "evaluation/settings.json")
 # Prompt token IDs for those cases, so a job can answer them without a formatter.
@@ -34,16 +27,9 @@ EVALUATION_REQUEST_FILE = "evaluation/requests.jsonl"
 # Version 2 ships rendered token files; a version-1 bundle is rendered by the worker.
 BUNDLE_SCHEMA_VERSION = 2
 TOKEN_BUNDLE_FILES = TOKEN_FILES
-# Module-name suffixes inside the language model's decoder layers. The vision
-# encoder, embeddings and lm_head are never adapted: the chunked loss reads the
-# head weight directly and would silently drop an adapter on it.
-LORA_TARGET_SETS = {
-    "attention": ("q_proj", "k_proj", "v_proj", "o_proj"),
-    "all-linear": ("q_proj", "k_proj", "v_proj", "o_proj", "in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a",
-                   "out_proj", "gate_proj", "up_proj", "down_proj"),
-}
+LORA_TARGET_SETS = dict(ENGINE.lora_target_sets)
 LORA_TARGET_MODULES = LORA_TARGET_SETS["attention"]
-LOSS_IMPLEMENTATION = "trl-chunked-nll;chunk=256;ignored-positions-skipped"
+LOSS_IMPLEMENTATION = ENGINE.loss
 
 
 @dataclass(frozen=True)
@@ -80,10 +66,7 @@ class WorkerSettings(CommonSFTSettings):
 
 
 def model_revision(spec: ModelSpec) -> str:
-    try:
-        return MODEL_REVISIONS[spec.name]
-    except KeyError as exc:
-        raise PipelineError("unsupported open-training worker profile") from exc
+    return ENGINE.weight_revision(spec.name)
 
 
 def describe_sft_job(model: ModelSpec, settings: CommonSFTSettings, *, lora_rank: int,

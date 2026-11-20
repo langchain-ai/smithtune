@@ -15,14 +15,14 @@ from smithtune.models import resolve_model_options
 from smithtune.providers.sagemaker.execution import AWSJobConfig, split_s3_uri
 from smithtune.providers.base import CommonSFTSettings, ModelOptions, ModelSpec, PipelineError, TrainingOptions
 from smithtune.rendering import resolve_rendering_model
-from smithtune.training.contracts import BUNDLE_SCHEMA_VERSION, CPU_TRAINING_PROFILES, EVALUATION_REQUEST_FILE, OPTIONAL_BUNDLE_FILES, PREPARED_FILES, TOKEN_BUNDLE_FILES, WORKER_MODELS, describe_sft_job, load_prepared as load_worker_prepared, sha256_file, WorkerSettings
+from smithtune.training.contracts import BUNDLE_SCHEMA_VERSION, CPU_TRAINING_PROFILES, ENGINE, EVALUATION_REQUEST_FILE, OPTIONAL_BUNDLE_FILES, PREPARED_FILES, TOKEN_BUNDLE_FILES, describe_sft_job, load_prepared as load_worker_prepared, sha256_file, WorkerSettings
 from smithtune.training.evaluation import EvaluationSettings, MAX_CASES_LIMIT, build_requests
 from smithtune.training.tokens import ensure_token_files
 
 
 # Reuse the existing pinned formatter. This is an experimental worker target,
 # not a claim that any particular hardware/context combination has been tested.
-MODEL_SPECS = {name: replace(spec, provider="sagemaker") for name, spec in WORKER_MODELS.items()}
+MODEL_SPECS = {name: replace(spec, provider="sagemaker") for name, spec in ENGINE.models.items()}
 TERMINAL_STATUSES = {"Completed", "Failed", "Stopped"}
 
 
@@ -199,6 +199,7 @@ class SageMakerProvider:
         duration = settings.aws.instance_count * settings.aws.max_runtime_seconds / 3600
         return {
             "provider": self.name, "run_id": run_id, "experimental": True,
+            "engine": ENGINE.identity(),
             # Submission returns once AWS accepts the job; no local process must stay alive.
             "execution": {"requires_active_client": False},
             "model": manifest["model"], "dataset": manifest["split"],
@@ -264,7 +265,8 @@ class SageMakerProvider:
                 if staged["files"] != {name: plan["input_sha256"][name] for name in staged["files"]}:
                     raise PipelineError("replay cases changed during staging; create a new run")
             _json_dump(bundle / "bundle.json", {
-                "schema_version": BUNDLE_SCHEMA_VERSION, "run_id": run_id, "files": plan["input_sha256"],
+                "schema_version": BUNDLE_SCHEMA_VERSION, "run_id": run_id, "engine": plan["engine"],
+                "files": plan["input_sha256"],
                 "settings": plan["worker_settings"], "training": plan["training"],
             })
             _json_dump(run_dir / "request.json", plan["create_training_job"])

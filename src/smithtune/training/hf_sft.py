@@ -17,7 +17,7 @@ import shutil
 
 from smithtune.artifacts import _json_dump, _load_json
 from smithtune.providers.base import ModelSpec, PipelineError
-from smithtune.training.contracts import EVALUATION_REQUEST_FILE, LORA_TARGET_SETS, LOSS_IMPLEMENTATION, OPTIONAL_BUNDLE_FILES, PREPARED_FILES, TOKEN_BUNDLE_FILES, describe_sft_job, load_prepared, model_revision, sha256_file, write_artifact_manifest, WorkerSettings
+from smithtune.training.contracts import ENGINE, EVALUATION_REQUEST_FILE, LORA_TARGET_SETS, LOSS_IMPLEMENTATION, OPTIONAL_BUNDLE_FILES, PREPARED_FILES, TOKEN_BUNDLE_FILES, describe_sft_job, load_prepared, model_revision, sha256_file, write_artifact_manifest, WorkerSettings
 from smithtune.rendering import load_training_renderer, render_row_tokens
 
 
@@ -193,6 +193,9 @@ def read_bundle(input_dir: Path):
     if bundle["schema_version"] == 2:
         from smithtune.training.tokens import TOKEN_SPLITS, read_token_manifest
 
+        if bundle.get("engine") != ENGINE.identity():
+            raise PipelineError(f"bundle was staged for a different training engine; this worker is {ENGINE.name}")
+
         tokens = read_token_manifest(input_dir / "tokens")
         if (tokens.get("prepared_sha256") != {name: files[name] for name in PREPARED_FILES}
                 or any(tokens["files"][f"{split}.jsonl"] != files[f"tokens/{split}.jsonl"] for split in TOKEN_SPLITS)):
@@ -223,8 +226,8 @@ def configure_lora(model, rank: int, targets: str = "attention"):
     # encoder, embeddings or lm_head (the chunked loss reads the head directly).
     suffixes = LORA_TARGET_SETS[targets]
     targets = [name for name, _ in model.named_modules()
-               if ".language_model.layers." in name and name.rsplit(".", 1)[-1] in suffixes]
-    if not targets or not any(name.endswith("q_proj") for name in targets):
+               if ENGINE.lora_module_scope in name and name.rsplit(".", 1)[-1] in suffixes]
+    if not targets or not any(name.endswith(ENGINE.lora_required_suffix) for name in targets):
         raise PipelineError("Qwen language decoder projections not found; refusing a different LoRA recipe")
     return get_peft_model(model, LoraConfig(
         r=rank, lora_alpha=2 * rank, lora_dropout=0.0, bias="none",
