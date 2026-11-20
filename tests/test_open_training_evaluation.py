@@ -191,6 +191,28 @@ def test_generation_deadline_leaves_an_upload_margin():
     assert generation_deadline(100.0, {"SMITHTUNE_MAX_RUNTIME_SECONDS": "soon"}) is None
 
 
+def test_deadline_also_respects_the_end_of_a_reserved_capacity_window():
+    from smithtune.providers.sagemaker.worker import BLOCK_TERMINATION_LEAD_SECONDS, EVALUATION_MARGIN_SECONDS, generation_deadline
+
+    now = 1_800_000_000.0  # wall clock, seconds; AWS supplies the expiry in milliseconds
+    expiry = "SAGEMAKER_CURRENT_CAPACITY_BLOCK_EXPIRATION_TIMESTAMP"
+
+    def deadline(environment):
+        return generation_deadline(100.0, environment, wall_clock=lambda: now)
+
+    usable = 7200 - BLOCK_TERMINATION_LEAD_SECONDS - EVALUATION_MARGIN_SECONDS
+    assert deadline({expiry: str(int((now + 7200) * 1000))}) == 100.0 + usable
+    # The earlier of the reserved window and the job's own runtime limit applies.
+    assert deadline({expiry: str(int((now + 7200) * 1000)), "SMITHTUNE_MAX_RUNTIME_SECONDS": "3600"}) == 100.0 + 3600 - EVALUATION_MARGIN_SECONDS
+    assert deadline({expiry: str(int((now + 7200) * 1000)), "SMITHTUNE_MAX_RUNTIME_SECONDS": "86400"}) == 100.0 + usable
+    # Already inside the termination lead: stop almost at once, never a negative budget.
+    assert deadline({expiry: str(int((now + 600) * 1000))}) == 160.0
+    # Unset, the documented "0" default, garbage, or a value that is not a future millisecond time is ignored.
+    for value in ("0", "", "soon", str(int(now + 7200)), str(int((now - 5) * 1000))):
+        assert deadline({expiry: value}) is None
+        assert deadline({expiry: value, "SMITHTUNE_MAX_RUNTIME_SECONDS": "3600"}) == 100.0 + 3600 - EVALUATION_MARGIN_SECONDS
+
+
 def test_settings_reject_unbounded_or_invalid_limits():
     EvaluationSettings(max_new_tokens=128, max_cases=5).validate()
     for values in ({"max_new_tokens": 0, "max_cases": 5}, {"max_new_tokens": 128, "max_cases": 501},

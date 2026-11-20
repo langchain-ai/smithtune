@@ -107,6 +107,13 @@ def training_request(config: AWSJobConfig, job_name: str, *, overrides: dict | N
         ]
     if config.max_pending_seconds is not None:
         request["StoppingCondition"]["MaxPendingTimeInSeconds"] = config.max_pending_seconds
+    # Emitted only when set: status() rebuilds this request from older receipts that lack these fields.
+    if config.training_plan_arn:
+        request["ResourceConfig"]["TrainingPlanArn"] = config.training_plan_arn
+    if config.keep_alive_seconds:
+        request["ResourceConfig"]["KeepAlivePeriodInSeconds"] = config.keep_alive_seconds
+    if config.enable_remote_debug:
+        request["RemoteDebugConfig"] = {"EnableRemoteDebug": True}
     return request
 
 
@@ -223,8 +230,18 @@ class SageMakerProvider:
                                       "runtime_compute_estimate_usd": None if value is None else value * duration}
                                      for name, value in rates.items()],
                 "note": "User-supplied rates; the headline estimate uses the highest listed rate. This is a runtime estimate, not a billing cap. Provisioning, storage, logs and serving are separate.",
+            } if not settings.aws.training_plan_arn else {
+                "prepaid_training_plan": settings.aws.training_plan_arn,
+                "hourly_rate_usd": None, "runtime_compute_estimate_usd": None, "instance_options": [],
+                "note": "Compute comes from the training plan, which was paid for when it was bought; this job adds no "
+                        "compute charge inside the plan's window. Storage and logs are separate.",
             },
             "warnings": [
+                *([f"A warm pool keeps the instance, and its billing, for up to {settings.aws.keep_alive_seconds} seconds after the job "
+                   "ends. Run smithtune aws stop --confirm once the job has ended to release it sooner."]
+                  if settings.aws.keep_alive_seconds else []),
+                *(["SageMaker starts terminating instances 30 minutes before the training plan's window ends; "
+                   "the worker stops starting epochs it cannot finish before then."] if settings.aws.training_plan_arn else []),
                 *([f"Only {steps_per_epoch} optimizer step(s) per epoch: --batch-size {settings.batch_size} counts sequences and "
                    f"there are {units} training sequences. Lower --batch-size for more updates."] if steps_per_epoch < 10 else []),
                 *(["CPU training exercises the pipeline with the 0.8B test profile only; its timings and memory say nothing about GPU runs."]
@@ -349,6 +366,9 @@ class SageMakerProvider:
                         matches = (isinstance(actual, list) and len(actual) == len(expected)
                                    and all(isinstance(item, dict) and all(item.get(k) == v for k, v in wanted.items())
                                            for item, wanted in zip(actual, expected, strict=True)))
+                    elif key == "KeepAlivePeriodInSeconds":
+                        # Releasing the warm pool shortens its retention; it is never lengthened here.
+                        matches = type(actual) is int and 0 <= actual <= expected
                     else:
                         matches = actual == expected
                     if not matches:
@@ -362,6 +382,19 @@ class SageMakerProvider:
                 if stop and state not in TERMINAL_STATUSES and state != "Stopping":
                     client.stop_training_job(TrainingJobName=receipt["job_name"])
                     state = "Stopping"
+                if config.keep_alive_seconds:
+                    # A stopped or finished job leaves its warm pool available, and billed, until it is released.
+                    pool = result.get("WarmPoolStatus") or {}
+                    release = stop and state in TERMINAL_STATUSES and pool.get("Status") == "Available"
+                    if release:
+                        client.update_training_job(TrainingJobName=receipt["job_name"],
+                                                   ResourceConfig={"KeepAlivePeriodInSeconds": 0})
+                    receipt["warm_pool"] = {
+                        "status": pool.get("Status"), "billable_seconds": pool.get("ResourceRetainedBillableTimeInSeconds"),
+                        "reused_by_job": pool.get("ReusedByJob"), "release_requested": bool(release),
+                        "note": "Released." if release else
+                                "Billed while Available. Run smithtune aws stop --confirm after the job has ended to release it.",
+                    }
                 receipt.update(status=state, training_job_arn=result["TrainingJobArn"])
                 receipt["model_artifacts"] = result.get("ModelArtifacts", {}).get("S3ModelArtifacts")
                 receipt["secondary_status"] = result.get("SecondaryStatus")

@@ -264,8 +264,17 @@ def _loss(model, example: Example, device):
     return loss
 
 
+def out_of_time(deadline: float | None, record: dict, *, clock=time.monotonic) -> bool:
+    """True when another epoch like the last one would run past the deadline.
+
+    A job killed mid-epoch exports nothing, so the worker stops after the last
+    epoch it can finish and exports the best one.
+    """
+    return deadline is not None and clock() + 1.2 * (record["train_seconds"] + record["validation_seconds"]) >= deadline
+
+
 def train_loop(model, train_rows: list[list[Example]], validation_rows: list[list[Example]],
-               settings: WorkerSettings, *, device, on_epoch=None) -> dict:
+               settings: WorkerSettings, *, device, on_epoch=None, deadline: float | None = None) -> dict:
     """Accumulate token-normalized gradients without concatenating conversations.
 
     A microbatch is one rendered datum. The final partial group is normalized
@@ -285,6 +294,7 @@ def train_loop(model, train_rows: list[list[Example]], validation_rows: list[lis
     best_loss = patience_loss = math.inf
     best_epoch = stale_epochs = steps = 0
     history = []
+    stopped_early = None
     for epoch in range(1, settings.max_epochs + 1):
         ordered = list(train_rows)
         random.Random(settings.seed + epoch - 1).shuffle(ordered)
@@ -344,7 +354,11 @@ def train_loop(model, train_rows: list[list[Example]], validation_rows: list[lis
         print(f"epoch={epoch} train_loss={record['train_loss']:.6f} validation_loss={validation_loss:.6f}", flush=True)
         if settings.early_stopping_patience is not None and stale_epochs >= settings.early_stopping_patience:
             break
-    return {"best_epoch": best_epoch, "best_validation_loss": best_loss, "epochs": history, "optimizer_steps": steps}
+        if epoch < settings.max_epochs and out_of_time(deadline, record):
+            stopped_early = "time_budget"
+            break
+    return {"best_epoch": best_epoch, "best_validation_loss": best_loss, "epochs": history, "optimizer_steps": steps,
+            **({"stopped_early": stopped_early} if stopped_early else {})}
 
 
 def heldout_loss(model, validation_rows: list[list[Example]], device) -> tuple[float, int]:
@@ -422,9 +436,10 @@ def run(input_dir: Path, model_dir: Path, checkpoint_dir: Path, *, device: str |
     if settings.trainer_backend == "trl":
         from smithtune.training.trl_trainer import train
         result = train(model, train_rows, validation_rows, settings, device=device, on_epoch=save_epoch,
-                       tokenizer=renderer.tokenizer, output_dir=checkpoint_dir / "trainer")
+                       tokenizer=renderer.tokenizer, output_dir=checkpoint_dir / "trainer", deadline=deadline)
     else:
-        result = train_loop(model, train_rows, validation_rows, settings, device=device, on_epoch=save_epoch)
+        result = train_loop(model, train_rows, validation_rows, settings, device=device, on_epoch=save_epoch,
+                            deadline=deadline)
     # The same validation data without the adapter: a tuned model that scores
     # exactly like its base would make any later comparison meaningless.
     report_stage("base_validation")

@@ -376,3 +376,22 @@ def test_result_records_engine_throughput_and_base_versus_tuned_heldout_loss(tmp
     rewrite(schema_version=1, engine=None, heldout=None, parity=None)
     assert verify_artifact(exported)[0]["schema_version"] == 1
     assert "heldout" not in _load_json(exported / "result.json")
+
+
+def test_no_epoch_starts_that_cannot_finish_before_the_deadline(monkeypatch):
+    import smithtune.training.hf_sft as worker
+
+    rows = [[Example([1, 20, 30], [-100, 20, 30])]]
+    settings = CommonSFTSettings(max_epochs=4, batch_size=1)
+    assert len(train_loop(ScalarModel(), rows, rows, settings, device="cpu")["epochs"]) == 4
+    assert "stopped_early" not in train_loop(ScalarModel(), rows, rows, settings, device="cpu", deadline=1e18)
+    # Each epoch appears to take 100 s on this clock; 250 s remain when training starts.
+    ticks = iter(range(0, 10_000, 50))
+    monkeypatch.setattr(worker.time, "monotonic", lambda: float(next(ticks)))
+    result = train_loop(ScalarModel(), rows, rows, settings, device="cpu", deadline=250.0)
+    assert result["stopped_early"] == "time_budget" and 1 <= len(result["epochs"]) < 4
+    assert result["best_epoch"] >= 1
+    # The last permitted epoch is never cut short by the check.
+    ticks = iter(range(0, 10_000, 50))
+    assert "stopped_early" not in train_loop(ScalarModel(), rows, rows, CommonSFTSettings(max_epochs=1, batch_size=1),
+                                             device="cpu", deadline=1.0)

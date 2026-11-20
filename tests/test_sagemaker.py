@@ -182,7 +182,7 @@ def test_fallback_plan_is_one_native_job_with_conservative_cost(tmp_path):
     {"instance_preferences": [{"instance_type": "ml.g6e.2xlarge", "hourly_rate_usd": 2.8}] * 2},
     {"instance_preferences": [{"instance_type": f"ml.g6e.{n}xlarge", "hourly_rate_usd": n} for n in range(1, 7)]},
     {"max_pending_seconds": None}, {"max_pending_seconds": 600},
-    {"max_pending_seconds": True}, {"max_pending_seconds": 86401},
+    {"max_pending_seconds": True}, {"max_pending_seconds": 2_419_201},
     {"instance_count": 2},
 ])
 def test_fallback_rejects_ambiguous_unpriced_or_unbounded_options(changes):
@@ -572,3 +572,119 @@ def test_engine_profile_drives_models_targets_and_bundle_identity(tmp_path):
         _json_dump(bundle_path, bundle | {"engine": engine})
         with pytest.raises(PipelineError, match="different training engine"):
             read_bundle(run / "input")
+
+
+PLAN_ARN = "arn:aws:sagemaker:us-east-1:123456789012:training-plan/b300-day"
+
+
+def reserved_config(**kwargs):
+    return config(**({"instance_type": "ml.p6-b300.48xlarge", "training_plan_arn": PLAN_ARN, "keep_alive_seconds": 1800,
+                      "enable_remote_debug": True, "max_runtime_seconds": 80_000, "max_pending_seconds": 172_800} | kwargs))
+
+
+@pytest.mark.parametrize("instance_type", ["ml.p6-b300.48xlarge", "ml.p6-b200.48xlarge", "ml.p6e-gb200.36xlarge", "ml.p5en.48xlarge"])
+def test_hyphenated_gpu_families_are_valid_instance_types(instance_type):
+    config(instance_type=instance_type).validate()
+    assert config(instance_type=instance_type).uses_gpu()
+
+
+@pytest.mark.parametrize("changes", [
+    {"instance_type": "ml.p6-.48xlarge"}, {"instance_type": "ml.p6-b300-x.48xlarge"}, {"max_runtime_seconds": 432_001},
+    {"keep_alive_seconds": 0}, {"keep_alive_seconds": 3601}, {"keep_alive_seconds": True}, {"enable_remote_debug": "yes"},
+    {"training_plan_arn": "arn:aws:sagemaker:us-west-2:123456789012:training-plan/other-region"},
+    {"training_plan_arn": "arn:aws:sagemaker:us-east-1:999999999999:training-plan/other-account"},
+    {"training_plan_arn": "arn:aws:sagemaker:us-east-1:123456789012:training-job/not-a-plan"},
+    {"training_plan_arn": PLAN_ARN, "instance_type": "ml.g6e.2xlarge"},
+])
+def test_reserved_job_settings_are_bounded(changes):
+    reserved_config().validate()
+    config(max_runtime_seconds=432_000, max_pending_seconds=2_419_200).validate()
+    with pytest.raises(PipelineError):
+        reserved_config(**changes).validate()
+
+
+def test_training_plan_cannot_be_combined_with_instance_preferences():
+    with pytest.raises(PipelineError, match="one fixed ml.p"):
+        fallback_config(training_plan_arn=PLAN_ARN).validate()
+
+
+def test_reserved_plan_request_and_prepaid_cost(tmp_path):
+    prepared(tmp_path)
+    provider = aws.SageMakerProvider(session_factory=lambda _: pytest.fail("planning contacted AWS"))
+    plan = provider.plan(tmp_path, "sft-test", aws.SageMakerSFTSettings(aws=reserved_config()))
+    request = plan["create_training_job"]
+    assert request["ResourceConfig"] == {"InstanceType": "ml.p6-b300.48xlarge", "InstanceCount": 1, "VolumeSizeInGB": 100,
+                                         "TrainingPlanArn": PLAN_ARN, "KeepAlivePeriodInSeconds": 1800}
+    assert request["RemoteDebugConfig"] == {"EnableRemoteDebug": True}
+    assert request["StoppingCondition"] == {"MaxRuntimeInSeconds": 80_000, "MaxPendingTimeInSeconds": 172_800}
+    assert plan["cost"]["prepaid_training_plan"] == PLAN_ARN and plan["cost"]["runtime_compute_estimate_usd"] is None
+    assert any("warm pool keeps the instance" in warning for warning in plan["warnings"])
+    assert any("30 minutes before the training plan" in warning for warning in plan["warnings"])
+    botocore = pytest.importorskip("botocore.session")
+    from botocore.validate import validate_parameters
+    shape = botocore.Session().get_service_model("sagemaker").operation_model("CreateTrainingJob").input_shape
+    validate_parameters(request, shape)
+    # Without the new settings the request is exactly what earlier receipts recorded.
+    plain = provider.plan(tmp_path, "sft-test", aws.SageMakerSFTSettings(aws=config()))["create_training_job"]
+    assert "RemoteDebugConfig" not in plain and set(plain["ResourceConfig"]) == {"InstanceType", "InstanceCount", "VolumeSizeInGB"}
+    assert plain["Environment"] == {"SMITHTUNE_MAX_RUNTIME_SECONDS": "600"}
+    assert "prepaid_training_plan" not in provider.plan(tmp_path, "sft-test", aws.SageMakerSFTSettings(aws=config()))["cost"]
+
+
+def test_receipts_saved_before_the_new_settings_still_load_and_match(tmp_path):
+    prepared(tmp_path)
+    remote = FakeAWS()
+    provider = aws.SageMakerProvider(session_factory=lambda _: remote)
+    run = tmp_path / "run"
+    provider.train(tmp_path, run, "sft-test", aws.SageMakerSFTSettings(aws=config()), confirm=True)
+    receipt = _load_json(run / "job.json")
+    for name in ("training_plan_arn", "keep_alive_seconds", "enable_remote_debug"):
+        del receipt["aws"][name]  # an October receipt has none of these keys
+    _json_dump(run / "job.json", receipt)
+    assert provider.status(run)["status"] == "InProgress"
+    assert "warm_pool" not in _load_json(run / "job.json")
+
+
+def test_status_reports_the_warm_pool_and_stop_releases_it_after_the_job_ends(tmp_path):
+    prepared(tmp_path)
+
+    class Reserved(FakeAWS):
+        state = "InProgress"
+        pool = None
+
+        def describe_training_job(self, **kwargs):
+            result = super().describe_training_job(**kwargs) | {"TrainingJobStatus": self.state}
+            return result if self.pool is None else result | {"WarmPoolStatus": self.pool}
+
+        def update_training_job(self, **kwargs):
+            self.calls.append(("update", kwargs))
+            self.request["ResourceConfig"]["KeepAlivePeriodInSeconds"] = kwargs["ResourceConfig"]["KeepAlivePeriodInSeconds"]
+
+    remote = Reserved()
+    provider = aws.SageMakerProvider(session_factory=lambda _: remote)
+    run = tmp_path / "run"
+    provider.train(tmp_path, run, "sft-test", aws.SageMakerSFTSettings(aws=reserved_config()), confirm=True)
+    remote.pool = {"Status": "InUse"}
+    # Stopping a running job does not release the pool: AWS allows that only once it is Available.
+    stopping = provider.status(run, stop=True, confirm=True)
+    assert stopping["status"] == "Stopping" and stopping["warm_pool"]["release_requested"] is False
+    assert not any(call[0] == "update" for call in remote.calls)
+    remote.state, remote.pool = "Stopped", {"Status": "Available", "ResourceRetainedBillableTimeInSeconds": 240}
+    waiting = provider.status(run)
+    assert waiting["warm_pool"] | {"note": ""} == {"status": "Available", "billable_seconds": 240, "reused_by_job": None,
+                                                     "release_requested": False, "note": ""}
+    assert "Billed while Available" in waiting["warm_pool"]["note"]
+    released = provider.status(run, stop=True, confirm=True)
+    assert released["warm_pool"]["release_requested"] is True
+    assert [call[1] for call in remote.calls if call[0] == "update"] == [
+        {"TrainingJobName": "sft-test", "ResourceConfig": {"KeepAlivePeriodInSeconds": 0}}]
+    assert sum(call[0] == "stop" for call in remote.calls) == 1
+    # The shortened retention is still this job; a longer one is not.
+    remote.pool = {"Status": "Terminated"}
+    assert provider.status(run)["warm_pool"]["status"] == "Terminated"
+    remote.request["ResourceConfig"]["KeepAlivePeriodInSeconds"] = 3600
+    with pytest.raises(PipelineError, match="resources do not match"):
+        provider.status(run)
+    remote.request["ResourceConfig"].update(KeepAlivePeriodInSeconds=0, TrainingPlanArn=PLAN_ARN.replace("b300-day", "another"))
+    with pytest.raises(PipelineError, match="resources do not match"):
+        provider.status(run)

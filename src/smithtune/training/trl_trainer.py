@@ -15,13 +15,14 @@ import time
 from smithtune.providers.base import PipelineError
 
 
-def train(model, train_rows, validation_rows, settings, *, tokenizer, output_dir, device, on_epoch=None):
+def train(model, train_rows, validation_rows, settings, *, tokenizer, output_dir, device, on_epoch=None,
+          deadline: float | None = None):
     import torch
     from datasets import Dataset
     from torch.utils.data import Sampler
     from transformers import TrainerCallback
     from trl import SFTConfig, SFTTrainer
-    from smithtune.training.hf_sft import _loss
+    from smithtune.training.hf_sft import _loss, out_of_time
 
     settings.validate()
     if not train_rows or not validation_rows or any(not row for row in [*train_rows, *validation_rows]):
@@ -73,6 +74,7 @@ def train(model, train_rows, validation_rows, settings, *, tokenizer, output_dir
     best_loss = patience_loss = math.inf
     best_epoch = stale_epochs = 0
     history = []
+    stopped_early = None
 
     class EpochCallback(TrainerCallback):
         epoch_started = 0.0
@@ -91,7 +93,7 @@ def train(model, train_rows, validation_rows, settings, *, tokenizer, output_dir
                 train_targets += tokens
 
         def on_epoch_end(self, args, state, control, **kwargs):
-            nonlocal best_loss, patience_loss, best_epoch, stale_epochs, train_sum, train_targets
+            nonlocal best_loss, patience_loss, best_epoch, stale_epochs, train_sum, train_targets, stopped_early
             epoch = len(history) + 1
             if torch.cuda.is_available():
                 torch.cuda.synchronize()
@@ -132,6 +134,9 @@ def train(model, train_rows, validation_rows, settings, *, tokenizer, output_dir
             group_tokens.clear()
             control.should_training_stop = (settings.early_stopping_patience is not None
                                             and stale_epochs >= settings.early_stopping_patience)
+            if not control.should_training_stop and epoch < settings.max_epochs and out_of_time(deadline, record):
+                stopped_early = "time_budget"
+                control.should_training_stop = True
             model.train()
             return control
 
@@ -155,4 +160,4 @@ def train(model, train_rows, validation_rows, settings, *, tokenizer, output_dir
         raise PipelineError("distributed TRL training has not been validated; use one process")
     trainer.train()
     return {"best_epoch": best_epoch, "best_validation_loss": best_loss, "epochs": history,
-            "optimizer_steps": trainer.state.global_step}
+            "optimizer_steps": trainer.state.global_step, **({"stopped_early": stopped_early} if stopped_early else {})}

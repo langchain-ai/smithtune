@@ -52,3 +52,14 @@ def test_sft_trainer_preserves_token_normalization_partial_groups_and_updates(tm
     # HF logs step losses rounded to four decimals; the token-weighted epoch loss must still agree.
     for mine, theirs in zip(actual["epochs"], expected["epochs"], strict=True):
         assert mine["train_loss"] == pytest.approx(theirs["train_loss"], abs=2e-3)
+
+
+def test_sft_trainer_stops_before_an_epoch_it_cannot_finish(tmp_path):
+    model = configure_lora(tiny_qwen(), 2)
+    rows = [[Example([3, 4, 5, 6], [-100, -100, -100, 6])]]
+    settings = WorkerSettings(max_epochs=3, batch_size=1, learning_rate=1e-3, trainer_backend="trl")
+    result = train(model, rows, rows, settings, tokenizer=tokenizer(), output_dir=tmp_path, device="cpu", deadline=0.0)
+    assert result["stopped_early"] == "time_budget" and len(result["epochs"]) == 1 and result["best_epoch"] == 1
+    full = train(configure_lora(tiny_qwen(), 2), rows, rows, settings, tokenizer=tokenizer(), output_dir=tmp_path / "full",
+                 device="cpu", deadline=None)
+    assert "stopped_early" not in full and len(full["epochs"]) == 3

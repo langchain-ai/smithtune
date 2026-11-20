@@ -27,7 +27,8 @@ class AWSInstancePreference:
 
 
 def _validate_instance_type(value) -> None:
-    if not isinstance(value, str) or not re.fullmatch(r"ml\.(?:g|p|m|c|r)[a-z0-9]+\.[a-z0-9]+", value):
+    # Families may carry a suffix such as ml.p6-b300 or ml.p6e-gb200.
+    if not isinstance(value, str) or not re.fullmatch(r"ml\.(?:g|p|m|c|r)[a-z0-9]+(?:-[a-z0-9]+)?\.[a-z0-9]+", value):
         raise PipelineError("choose an explicit SageMaker instance_type: a GPU family (ml.g*/ml.p*), or ml.m*/ml.c*/ml.r* for CPU pipeline tests")
 
 
@@ -59,6 +60,12 @@ class AWSJobConfig:
     volume_kms_key: str | None = None
     instance_preferences: tuple[AWSInstancePreference, ...] = ()
     max_pending_seconds: int | None = None
+    # Reserved capacity bought as a SageMaker training plan; the job runs inside its window.
+    training_plan_arn: str | None = None
+    # Keep the instance in a warm pool after the job ends so the next attempt starts on it. Billed until released.
+    keep_alive_seconds: int | None = None
+    # Allow an SSM shell into the running container.
+    enable_remote_debug: bool = False
 
     def __post_init__(self) -> None:
         for name in ("subnets", "security_group_ids"):
@@ -125,7 +132,8 @@ class AWSJobConfig:
                 raise PipelineError("instance_preferences requires max_pending_seconds (AWS minimum: 1800)")
         else:
             _validate_instance_type(self.instance_type)
-        for name, maximum in (("instance_count", 1), ("volume_size_gb", 16384), ("max_runtime_seconds", 86400)):
+        # One instance until an engine profile allows more; runtime up to the default five-day account quota.
+        for name, maximum in (("instance_count", 1), ("volume_size_gb", 16384), ("max_runtime_seconds", 432_000)):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
                 raise PipelineError(f"{name} must be an integer in [1, {maximum}]; this worker is single-instance")
@@ -135,9 +143,23 @@ class AWSJobConfig:
             _validate_hourly_rate(self.hourly_rate_usd)
         if self.max_pending_seconds is not None and (
             isinstance(self.max_pending_seconds, bool) or not isinstance(self.max_pending_seconds, int)
-            or not 1800 <= self.max_pending_seconds <= 86400
+            or not 1800 <= self.max_pending_seconds <= 2_419_200
         ):
-            raise PipelineError("max_pending_seconds must be an integer in [1800, 86400]")
+            raise PipelineError("max_pending_seconds must be an integer in [1800, 2419200] (28 days)")
+        if self.training_plan_arn is not None:
+            plan = re.fullmatch(r"arn:aws[a-z-]*:sagemaker:([a-z0-9-]+):(\d{12}):training-plan/[\w.-]+",
+                                self.training_plan_arn if isinstance(self.training_plan_arn, str) else "")
+            if plan is None or plan.group(1) != self.region or plan.group(2) != self.role_arn.split(":")[4]:
+                raise PipelineError("training_plan_arn must be a SageMaker training plan in the job's region and account")
+            if self.instance_preferences or not self.instance_type.startswith("ml.p"):
+                raise PipelineError("a training plan needs one fixed ml.p* instance_type, the type the plan reserved")
+        if self.keep_alive_seconds is not None and (
+            isinstance(self.keep_alive_seconds, bool) or not isinstance(self.keep_alive_seconds, int)
+            or not 1 <= self.keep_alive_seconds <= 3600
+        ):
+            raise PipelineError("keep_alive_seconds must be an integer in [1, 3600]; omit it for no warm pool")
+        if not isinstance(self.enable_remote_debug, bool):
+            raise PipelineError("enable_remote_debug must be true or false")
         for values, prefix in ((self.subnets, "subnet-"), (self.security_group_ids, "sg-")):
             if not isinstance(values, (list, tuple)) or any(
                 not isinstance(value, str) or not re.fullmatch(prefix + r"[a-f0-9]+", value) for value in values

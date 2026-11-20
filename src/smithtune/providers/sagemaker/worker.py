@@ -14,18 +14,29 @@ from smithtune.training import hf_sft as worker
 
 # Leave generation time for the final upload before SageMaker enforces its limit.
 EVALUATION_MARGIN_SECONDS = 180
+# SageMaker starts terminating instances this long before a training plan's reserved window ends.
+BLOCK_TERMINATION_LEAD_SECONDS = 1800
 
 
-def generation_deadline(started: float, environment=os.environ) -> float | None:
-    """Stop generating before the job's runtime limit so saved answers upload."""
-    raw = environment.get("SMITHTUNE_MAX_RUNTIME_SECONDS")
-    if raw is None:
-        return None
+def generation_deadline(started: float, environment=os.environ, *, wall_clock=time.time) -> float | None:
+    """When to stop starting work, so exports and saved answers upload.
+
+    The earlier of the job's runtime limit and, on reserved capacity, the moment
+    SageMaker begins terminating instances. AWS documents the expiry variable as
+    milliseconds since the Unix epoch; anything else is ignored.
+    """
+    deadlines = []
     try:
-        limit = int(raw)
-    except ValueError:
-        return None
-    return started + max(60, limit - EVALUATION_MARGIN_SECONDS)
+        deadlines.append(started + max(60, int(environment["SMITHTUNE_MAX_RUNTIME_SECONDS"]) - EVALUATION_MARGIN_SECONDS))
+    except (KeyError, ValueError):
+        pass
+    try:
+        remaining = int(environment["SAGEMAKER_CURRENT_CAPACITY_BLOCK_EXPIRATION_TIMESTAMP"]) / 1000 - wall_clock()
+    except (KeyError, ValueError):
+        remaining = 0
+    if remaining > 0:
+        deadlines.append(started + max(60, remaining - BLOCK_TERMINATION_LEAD_SECONDS - EVALUATION_MARGIN_SECONDS))
+    return min(deadlines) if deadlines else None
 
 
 def main(argv=None):
