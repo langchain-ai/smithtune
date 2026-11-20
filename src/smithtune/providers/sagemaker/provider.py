@@ -15,8 +15,9 @@ from smithtune.models import resolve_model_options
 from smithtune.providers.sagemaker.execution import AWSJobConfig, split_s3_uri
 from smithtune.providers.base import CommonSFTSettings, ModelOptions, ModelSpec, PipelineError, TrainingOptions
 from smithtune.rendering import resolve_rendering_model
-from smithtune.training.contracts import CPU_TRAINING_PROFILES, OPTIONAL_BUNDLE_FILES, PREPARED_FILES, WORKER_MODELS, describe_sft_job, load_prepared as load_worker_prepared, sha256_file, WorkerSettings
+from smithtune.training.contracts import BUNDLE_SCHEMA_VERSION, CPU_TRAINING_PROFILES, OPTIONAL_BUNDLE_FILES, PREPARED_FILES, TOKEN_BUNDLE_FILES, WORKER_MODELS, describe_sft_job, load_prepared as load_worker_prepared, sha256_file, WorkerSettings
 from smithtune.training.evaluation import EvaluationSettings, MAX_CASES_LIMIT
+from smithtune.training.tokens import ensure_token_files
 
 
 # Reuse the existing pinned formatter. This is an experimental worker target,
@@ -145,12 +146,15 @@ class SageMakerProvider:
             raise PipelineError("SageMaker does not accept these provider-specific options: " + ", ".join(rejected))
         if options.validation_every_steps is not None:
             raise PipelineError("--validation-every-steps is not supported by the SageMaker worker; it validates at epoch end")
+        if options.aws_rendering not in (None, "single-pass", "per-target"):
+            raise PipelineError("--aws-rendering must be single-pass or per-target")
         config = AWSJobConfig.read(options.aws_config) if options.aws_config else None
         settings = SageMakerSFTSettings(
             **{field.name: getattr(options, field.name) for field in fields(CommonSFTSettings)},
             lora_rank=8 if options.lora_rank is None else options.lora_rank, aws=config,
             trainer_backend=options.aws_trainer or "trl",
             lora_targets=options.aws_lora_targets or "attention",
+            single_pass=(options.aws_rendering or "single-pass") == "single-pass",
             device="cuda:0" if config is None or config.uses_gpu() else "cpu",
             max_evaluation_cases=50 if options.aws_max_cases is None else options.aws_max_cases,
         )
@@ -172,7 +176,14 @@ class SageMakerProvider:
         if not isinstance(settings, SageMakerSFTSettings):
             raise PipelineError("SageMaker requires SageMaker SFT settings")
         settings.validate()
-        manifest, _rows = load_prepared(data_dir)
+        manifest, rows = load_prepared(data_dir)
+        # Rendered once per prepared data set and cached beside it; no AWS call is involved.
+        tokens_dir, tokens = ensure_token_files(data_dir, ModelSpec(**manifest["model"]), rows)
+        token_hashes = {"tokens/manifest.json": sha256_file(tokens_dir / "manifest.json"),
+                        **{f"tokens/{name}": digest for name, digest in tokens["files"].items()}}
+        train_split = tokens["splits"]["train"]
+        units = train_split["sequences"] if settings.single_pass else train_split["targets"]
+        steps_per_epoch = math.ceil(units / settings.batch_size)
         evaluation = None
         if replay is not None:
             import tempfile
@@ -198,7 +209,11 @@ class SageMakerProvider:
             ),
             "worker_settings": settings.worker_settings(), "create_training_job": request,
             "input_sha256": {name: sha256_file(Path(data_dir) / "prepared" / name) for name in PREPARED_FILES}
-                            | ({} if evaluation is None else evaluation["files"]),
+                            | token_hashes | ({} if evaluation is None else evaluation["files"]),
+            # --batch-size counts these sequences per optimizer step.
+            "training_examples": {"single_pass": settings.single_pass, "train": train_split,
+                                  "validation": tokens["splits"]["validation"],
+                                  "optimizer_steps_per_epoch": steps_per_epoch},
             "evaluation": {"status": "not_requested"} if evaluation is None else evaluation["summary"],
             "cost": {
                 "hourly_rate_usd": rate,
@@ -209,6 +224,8 @@ class SageMakerProvider:
                 "note": "User-supplied rates; the headline estimate uses the highest listed rate. This is a runtime estimate, not a billing cap. Provisioning, storage, logs and serving are separate.",
             },
             "warnings": [
+                *([f"Only {steps_per_epoch} optimizer step(s) per epoch: --batch-size {settings.batch_size} counts sequences and "
+                   f"there are {units} training sequences. Lower --batch-size for more updates."] if steps_per_epoch < 10 else []),
                 *(["CPU training exercises the pipeline with the 0.8B test profile only; its timings and memory say nothing about GPU runs."]
                   if settings.device == "cpu" else []),
                 "Single-process worker; GPU jobs use one GPU. Validate the required model, context length and hardware.",
@@ -237,12 +254,17 @@ class SageMakerProvider:
                 shutil.copyfile(Path(data_dir) / "prepared" / name, prepared / name)
                 if sha256_file(prepared / name) != plan["input_sha256"][name]:
                     raise PipelineError("prepared data changed during staging; create a new run")
+            (bundle / "tokens").mkdir()
+            for name in TOKEN_BUNDLE_FILES:
+                shutil.copyfile(Path(data_dir) / name, bundle / name)
+                if sha256_file(bundle / name) != plan["input_sha256"][name]:
+                    raise PipelineError("token files changed during staging; create a new run")
             if replay is not None:
                 staged = stage_evaluation(data_dir, bundle, replay, settings, run_id)
                 if staged["files"] != {name: plan["input_sha256"][name] for name in OPTIONAL_BUNDLE_FILES}:
                     raise PipelineError("replay cases changed during staging; create a new run")
             _json_dump(bundle / "bundle.json", {
-                "schema_version": 1, "run_id": run_id, "files": plan["input_sha256"],
+                "schema_version": BUNDLE_SCHEMA_VERSION, "run_id": run_id, "files": plan["input_sha256"],
                 "settings": plan["worker_settings"], "training": plan["training"],
             })
             _json_dump(run_dir / "request.json", plan["create_training_job"])

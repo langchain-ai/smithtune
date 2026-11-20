@@ -10,6 +10,7 @@ from smithtune.artifacts import _json_dump, _load_json, _load_jsonl
 from smithtune.models import resolve_prepared_model
 from smithtune.providers.base import CommonSFTSettings, ModelSpec, PipelineError
 from smithtune.providers.baseten.provider import MODEL_SPECS as BASETEN_MODELS
+from smithtune.training.tokens import TOKEN_FILES
 
 QWEN3P5_9B = BASETEN_MODELS["qwen3p5-9b"]
 # The 0.8B checkpoint shares the 9B's tokenizer, chat template and vocabulary;
@@ -28,6 +29,9 @@ CPU_TRAINING_PROFILES = frozenset({"qwen3p5-0p8b-test"})
 WORKER_DEVICES = ("cpu", "cuda:0")
 PREPARED_FILES = ("manifest.json", "train.jsonl", "validation.jsonl", "test.jsonl")
 OPTIONAL_BUNDLE_FILES = ("evaluation/cases.jsonl", "evaluation/settings.json")
+# Version 2 ships rendered token files; a version-1 bundle is rendered by the worker.
+BUNDLE_SCHEMA_VERSION = 2
+TOKEN_BUNDLE_FILES = TOKEN_FILES
 # Module-name suffixes inside the language model's decoder layers. The vision
 # encoder, embeddings and lm_head are never adapted: the chunked loss reads the
 # head weight directly and would silently drop an adapter on it.
@@ -45,6 +49,8 @@ class WorkerSettings(CommonSFTSettings):
     trainer_backend: str = "trl"
     device: str = "cuda:0"
     lora_targets: str = "attention"
+    # Train each merged sequence once; False expands it back to one example per assistant target.
+    single_pass: bool = True
 
     def validate(self):
         for name in ("max_epochs", "early_stopping_patience", "batch_size", "seed"):
@@ -67,6 +73,8 @@ class WorkerSettings(CommonSFTSettings):
             raise PipelineError("device must be cpu or cuda:0")
         if self.lora_targets not in LORA_TARGET_SETS:
             raise PipelineError("lora_targets must be attention or all-linear")
+        if not isinstance(self.single_pass, bool):
+            raise PipelineError("single_pass must be true or false")
 
 
 def model_revision(spec: ModelSpec) -> str:

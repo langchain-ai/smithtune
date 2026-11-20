@@ -324,7 +324,7 @@ class FireworksProvider:
         return model
 
     def settings_from_options(self, options: TrainingOptions) -> SFTSettings:
-        if any(getattr(options, name) is not None for name in ("aws_config", "aws_trainer", "aws_max_cases", "aws_lora_targets")):
+        if any(getattr(options, name) is not None for name in ("aws_config", "aws_trainer", "aws_max_cases", "aws_lora_targets", "aws_rendering")):
             raise PipelineError("--aws-config/--aws-trainer/--aws-max-cases/--aws-lora-targets requires --provider sagemaker")
         if any(value is not None for value in (
             options.microbatch_token_budget, options.max_spend_usd, options.hourly_rate_usd,

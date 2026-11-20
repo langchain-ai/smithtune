@@ -347,6 +347,7 @@ def _parser() -> argparse.ArgumentParser:
         sagemaker_group.add_argument("--aws-config", type=Path, help="SageMaker job configuration JSON; see docs/aws-training.md")
         sagemaker_group.add_argument("--aws-trainer", choices=("trl", "torch"), help="SageMaker worker backend (default: trl; torch is the reference loop used by parity tests)")
         sagemaker_group.add_argument("--aws-lora-targets", choices=("attention", "all-linear"), help="LoRA modules in the language model: attention q/k/v/o (default) or every decoder-layer linear projection")
+        sagemaker_group.add_argument("--aws-rendering", choices=("single-pass", "per-target"), help="SageMaker training examples: single-pass trains a conversation once when its per-target examples are exact prefixes of one another (default); per-target keeps one example per assistant target")
         sagemaker_group.add_argument("--aws-max-cases", type=int, help="guard on replay cases answered inside the job with --evaluate (default: 50)")
     aws = sub.add_parser("aws", help="experimental SageMaker job, artifact and endpoint lifecycle")
     aws_sub = aws.add_subparsers(dest="aws_command", required=True)

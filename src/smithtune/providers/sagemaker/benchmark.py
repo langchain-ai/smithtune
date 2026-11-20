@@ -17,7 +17,7 @@ import time
 from smithtune.artifacts import _json_dump, _load_json
 from smithtune.providers.base import PipelineError
 from smithtune.providers.sagemaker import sha256_file
-from smithtune.training.contracts import LOSS_IMPLEMENTATION, model_revision
+from smithtune.training.contracts import LOSS_IMPLEMENTATION, TOKEN_BUNDLE_FILES, model_revision
 from smithtune.training.hf_sft import (
     _loss, configure_lora, enable_chunked_loss, failure_diagnostics, gpu_diagnostics, read_bundle,
     render_conversations, report_stage,
@@ -36,7 +36,9 @@ def read_cases(input_dir: Path):
     expected_files = {"bundle.json", *(f"prepared/{name}" for name in (
         "manifest.json", "train.jsonl", "validation.jsonl", "test.jsonl")),
         *(f"trajectory-{case['ceiling']}.json" for case in cases)}
-    if not isinstance(files, dict) or set(files) != expected_files:
+    # A version-2 bundle also carries token files; this probe renders its own cases and ignores them.
+    if (not isinstance(files, dict) or not expected_files <= set(files)
+            or not set(files) - expected_files <= set(TOKEN_BUNDLE_FILES)):
         raise PipelineError("benchmark must checksum every bundle and synthetic case file")
     for name, expected in files.items():
         if sha256_file(input_dir / name) != expected:

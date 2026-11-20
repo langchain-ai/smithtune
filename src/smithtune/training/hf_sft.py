@@ -17,7 +17,7 @@ import shutil
 
 from smithtune.artifacts import _json_dump, _load_json
 from smithtune.providers.base import ModelSpec, PipelineError
-from smithtune.training.contracts import LORA_TARGET_SETS, LOSS_IMPLEMENTATION, OPTIONAL_BUNDLE_FILES, PREPARED_FILES, describe_sft_job, load_prepared, model_revision, sha256_file, write_artifact_manifest, WorkerSettings
+from smithtune.training.contracts import LORA_TARGET_SETS, LOSS_IMPLEMENTATION, OPTIONAL_BUNDLE_FILES, PREPARED_FILES, TOKEN_BUNDLE_FILES, describe_sft_job, load_prepared, model_revision, sha256_file, write_artifact_manifest, WorkerSettings
 from smithtune.rendering import load_training_renderer, render_row_tokens
 
 
@@ -161,18 +161,42 @@ def render_conversations(rows, model: ModelSpec, renderer) -> list[list[Example]
     return result
 
 
+def token_conversations(input_dir: Path, split: str, spec: ModelSpec, *, single_pass: bool) -> list[list[Example]]:
+    """Training examples from the bundle's token files; nothing is rendered in the worker.
+
+    Without single pass, each sequence is expanded back into the per-target
+    datums it was merged from.
+    """
+    from smithtune.rendering import expand_token_sequence
+    from smithtune.training.tokens import iter_token_split
+
+    limit = spec.training_context_limit
+    return [[as_example(item, limit) for sequence in conversation
+             for item in ([sequence] if single_pass else expand_token_sequence(sequence))]
+            for conversation in iter_token_split(input_dir / "tokens", split, max_seq_len=limit)]
+
+
 def read_bundle(input_dir: Path):
     bundle = _load_json(input_dir / "bundle.json")
-    if not isinstance(bundle, dict) or bundle.get("schema_version") != 1:
+    if not isinstance(bundle, dict) or bundle.get("schema_version") not in (1, 2):
         raise PipelineError("unsupported training bundle version")
     files = bundle.get("files")
-    if (not isinstance(files, dict) or not set(PREPARED_FILES) <= set(files)
-            or not set(files) - set(PREPARED_FILES) <= set(OPTIONAL_BUNDLE_FILES)):
+    # Version 2 also ships the rendered token files; version 1 is rendered here.
+    required = {*PREPARED_FILES, *(TOKEN_BUNDLE_FILES if bundle["schema_version"] == 2 else ())}
+    if (not isinstance(files, dict) or not required <= set(files)
+            or not set(files) - required <= set(OPTIONAL_BUNDLE_FILES)):
         raise PipelineError("bundle must identify every prepared file and only known optional files")
     for name, expected in files.items():
         path = input_dir / ("prepared" if name in PREPARED_FILES else ".") / name
         if sha256_file(path) != expected:
             raise PipelineError(f"training bundle checksum mismatch: {name}")
+    if bundle["schema_version"] == 2:
+        from smithtune.training.tokens import TOKEN_SPLITS, read_token_manifest
+
+        tokens = read_token_manifest(input_dir / "tokens")
+        if (tokens.get("prepared_sha256") != {name: files[name] for name in PREPARED_FILES}
+                or any(tokens["files"][f"{split}.jsonl"] != files[f"tokens/{split}.jsonl"] for split in TOKEN_SPLITS)):
+            raise PipelineError("token files were not rendered from this bundle's prepared data")
     manifest, rows = load_prepared(input_dir)
     raw = dict(bundle["settings"])
     rank = raw.pop("lora_rank")
@@ -333,10 +357,16 @@ def run(input_dir: Path, model_dir: Path, checkpoint_dir: Path, *, device: str |
         raise PipelineError("the initial worker requires a GPU with bfloat16 support")
     print(json.dumps({"smithtune_event": "runtime", **gpu_diagnostics()}), flush=True)
     set_seed(settings.seed)
-    report_stage("rendering")
+    # The tokenizer is still needed by the TRL backend and saved with the export.
     renderer = load_training_renderer(spec)
-    train_rows = render_conversations(rows["train"], spec, renderer)
-    validation_rows = render_conversations(rows["validation"], spec, renderer)
+    if bundle["schema_version"] == 1:
+        report_stage("rendering")
+        train_rows = render_conversations(rows["train"], spec, renderer)
+        validation_rows = render_conversations(rows["validation"], spec, renderer)
+    else:
+        report_stage("reading_tokens")
+        train_rows = token_conversations(input_dir, "train", spec, single_pass=settings.single_pass)
+        validation_rows = token_conversations(input_dir, "validation", spec, single_pass=settings.single_pass)
     report_stage("loading_model")
     base = AutoModelForImageTextToText.from_pretrained(
         spec.base_model, revision=model_revision(spec), dtype=torch.float32 if device == "cpu" else torch.bfloat16,
@@ -389,6 +419,13 @@ def run(input_dir: Path, model_dir: Path, checkpoint_dir: Path, *, device: str |
         "lora_targets": settings.lora_targets,
         "lora_target_modules": list(LORA_TARGET_SETS[settings.lora_targets]), "lora_alpha": 2 * rank,
         "max_sequence_tokens": max(len(item.input_ids) for group in [*train_rows, *validation_rows] for item in group),
+        "training_examples": {
+            "source": "rendered_in_worker" if bundle["schema_version"] == 1 else "token_files",
+            "single_pass": bundle["schema_version"] == 2 and settings.single_pass,
+            "train_sequences": sum(len(group) for group in train_rows),
+            "validation_sequences": sum(len(group) for group in validation_rows),
+            "train_tokens": sum(len(item.input_ids) for group in train_rows for item in group),
+        },
         "peak_cuda_memory_bytes": 0 if device == "cpu" else torch.cuda.max_memory_allocated(),
         "evaluation": {"status": "not_requested"} if evaluation is None else {"status": "pending"},
     })

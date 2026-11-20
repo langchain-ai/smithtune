@@ -258,3 +258,75 @@ def test_bundle_device_and_pinned_test_profile_weights_drive_a_cpu_run(tmp_path,
     assert result["base_model_revision"] == MODEL_REVISIONS["qwen3p5-0p8b-test"]
     assert result["bundle"]["settings"]["device"] == "cpu"
     assert result["peak_cuda_memory_bytes"] == 0
+
+
+def _run_worker(tmp_path, monkeypatch, *, input_dir, name):
+    import smithtune.training.hf_sft as worker
+
+    monkeypatch.setattr(transformers.AutoModelForImageTextToText, "from_pretrained", lambda *_args, **_kwargs: tiny_qwen())
+
+    class Tokenizer:
+        def save_pretrained(self, path):
+            path.mkdir()
+            (path / "tokenizer_config.json").write_text("{}")
+
+    def render(messages, tools=None, final_target=False):
+        raise AssertionError("a version-2 bundle must not be rendered in the worker")
+
+    monkeypatch.setattr(worker, "load_training_renderer", lambda _: SimpleNamespace(tokenizer=Tokenizer(), render=render))
+    return worker.run(input_dir, tmp_path / f"model-{name}", tmp_path / f"checkpoints-{name}", device="cpu")
+
+
+@pytest.mark.parametrize(("single_pass", "sequences", "tokens"), [(True, 1, 8), (False, 2, 12)])
+def test_worker_trains_from_token_files_once_per_conversation_or_per_target(tmp_path, monkeypatch, single_pass, sequences, tokens):
+    from smithtune.providers import sagemaker
+    from tests.test_sagemaker import FakeAWS, config, nested_renderer, prepared, write_token_cache
+
+    model = prepared(tmp_path)
+    write_token_cache(tmp_path, model, renderer=nested_renderer())
+    settings = sagemaker.SageMakerSFTSettings(aws=config(), max_epochs=1, batch_size=1, learning_rate=0.01,
+                                              trainer_backend="torch", single_pass=single_pass)
+    sagemaker.SageMakerProvider(session_factory=lambda _: FakeAWS()).train(tmp_path, tmp_path / "run", "sft-test", settings, confirm=True)
+    result = _run_worker(tmp_path, monkeypatch, input_dir=tmp_path / "run/input", name="tokens")
+    assert result["training_examples"] == {
+        "source": "token_files", "single_pass": single_pass, "train_sequences": sequences,
+        "validation_sequences": sequences, "train_tokens": tokens}
+    assert result["max_sequence_tokens"] == 8
+    # Both modes score the same two answer tokens; only how often the history is processed differs.
+    assert result["epochs"][0]["train_target_tokens"] == result["epochs"][0]["validation_target_tokens"] == 2
+    assert result["optimizer_steps"] == sequences
+
+
+def test_version_one_bundle_is_still_rendered_by_the_worker(tmp_path, monkeypatch):
+    import shutil
+
+    import smithtune.training.hf_sft as worker
+    from smithtune.artifacts import _json_dump, _load_json
+    from smithtune.providers import sagemaker
+    from tests.test_sagemaker import FakeAWS, config, prepared
+
+    prepared(tmp_path)
+    settings = sagemaker.SageMakerSFTSettings(aws=config(), max_epochs=1, batch_size=1, trainer_backend="torch")
+    sagemaker.SageMakerProvider(session_factory=lambda _: FakeAWS()).train(tmp_path, tmp_path / "run", "sft-test", settings, confirm=True)
+    bundle_path = tmp_path / "run/input/bundle.json"
+    bundle = _load_json(bundle_path)
+    # What an October run directory holds: no token files and no single-pass setting.
+    shutil.rmtree(tmp_path / "run/input/tokens")
+    bundle["schema_version"] = 1
+    bundle["files"] = {name: digest for name, digest in bundle["files"].items() if not name.startswith("tokens/")}
+    del bundle["settings"]["single_pass"]
+    _json_dump(bundle_path, bundle)
+    monkeypatch.setattr(transformers.AutoModelForImageTextToText, "from_pretrained", lambda *_args, **_kwargs: tiny_qwen())
+
+    class Tokenizer:
+        def save_pretrained(self, path):
+            path.mkdir()
+            (path / "tokenizer_config.json").write_text("{}")
+
+    renderer = SimpleNamespace(tokenizer=Tokenizer(), render=lambda messages, tools=None, final_target=False: [
+        SimpleNamespace(token_ids=[1, 2, 3, 4, 5], token_weights=[0, 1, 0, 1, 1])])
+    monkeypatch.setattr(worker, "load_training_renderer", lambda _: renderer)
+    result = worker.run(tmp_path / "run/input", tmp_path / "model", tmp_path / "checkpoints", device="cpu")
+    assert result["training_examples"]["source"] == "rendered_in_worker"
+    assert result["training_examples"]["single_pass"] is False
+    assert result["max_sequence_tokens"] == 5

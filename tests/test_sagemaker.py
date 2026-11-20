@@ -8,7 +8,7 @@ from typing import ClassVar
 import pytest
 
 from smithtune import cli, rendering
-from smithtune.artifacts import _json_dump, _jsonl_dump, _load_json
+from smithtune.artifacts import _json_dump, _jsonl_dump, _load_json, _load_jsonl
 from smithtune.providers import get_provider, sagemaker as aws
 from smithtune.providers.sagemaker import provider as aws_provider
 from smithtune.providers.base import ModelOptions, PipelineError, TrainingOptions
@@ -55,7 +55,28 @@ def prepared(root, profile="qwen3p5-9b"):
             "_source": {"example_id": split, "source_key": ["workspace", "project", "thread", split],
                         "source_scope": "thread", "source_scope_id": split},
         })])
+    write_token_cache(root, model)
     return model
+
+
+def nested_renderer():
+    """Each target repeats the earlier conversation exactly, as GLM, DeepSeek and Qwen3.8 templates do."""
+    def render(messages, tools=None, final_target=False):
+        size = 2 * len(messages)
+        return [SimpleNamespace(token_ids=list(range(1, size + 1)), token_weights=[0] * (size - 1) + [1])]
+    return SimpleNamespace(render=render)
+
+
+def write_token_cache(root, model, datum=([1, 2, 3, 4], [0, 1, 0, 1]), renderer=None):
+    """What plan() renders on a cache miss, produced without a real tokenizer."""
+    from smithtune.training.contracts import PREPARED_FILES, sha256_file
+    from smithtune.training.tokens import write_token_files
+
+    renderer = renderer or SimpleNamespace(render=lambda messages, tools=None, final_target=False: [
+        SimpleNamespace(token_ids=list(datum[0]), token_weights=list(datum[1]))])
+    rows = {split: _load_jsonl(root / f"prepared/{split}.jsonl") for split in ("train", "validation")}
+    return write_token_files(rows, model, renderer, root / "tokens",
+                             prepared_sha256={name: sha256_file(root / "prepared" / name) for name in PREPARED_FILES})
 
 
 class MissingJob(Exception):
@@ -108,7 +129,8 @@ def test_plan_is_offline_and_contains_a_valid_aws_request(tmp_path):
     assert plan["cost"]["runtime_compute_estimate_usd"] == 1
     assert plan["worker_settings"]["lora_rank"] == 8
     assert plan["create_training_job"]["StoppingCondition"] == {"MaxRuntimeInSeconds": 600}
-    assert len(plan["input_sha256"]) == 4
+    assert set(plan["input_sha256"]) == {"manifest.json", "train.jsonl", "validation.jsonl", "test.jsonl",
+                                         "tokens/manifest.json", "tokens/train.jsonl", "tokens/validation.jsonl"}
     botocore = pytest.importorskip("botocore.session")
     from botocore.validate import validate_parameters
     shape = botocore.Session().get_service_model("sagemaker").operation_model("CreateTrainingJob").input_shape
@@ -215,7 +237,8 @@ def test_submit_freezes_input_and_status_can_reconnect_and_stop(tmp_path):
     run = tmp_path / "run"
     result = provider.train(tmp_path, run, "sft-test", aws.SageMakerSFTSettings(aws=config()), confirm=True)
     assert result["status"] == "Submitted"
-    assert len([c for c in remote.calls if c[0] == "upload"]) == 5
+    assert len([c for c in remote.calls if c[0] == "upload"]) == 8  # four prepared files, three token files, bundle.json
+    assert _load_json(run / "input/bundle.json")["schema_version"] == 2
     assert read_bundle(run / "input")[1].provider == "sagemaker"
     training = _load_json(run / "input/bundle.json")["training"]
     assert training == _load_json(run / "plan.json")["training"]
@@ -421,3 +444,104 @@ def test_test_profile_shares_the_pinned_tokenizer_but_pins_its_own_weights():
     assert provider.model_from_options(ModelOptions(model="qwen3p5-0p8b-test", max_seq_len=64)).max_seq_len == 64
     with pytest.raises(PipelineError, match="no supported SageMaker model profile"):
         provider.model_from_options(ModelOptions(model="qwen3p5-99b", max_seq_len=64))
+
+
+def test_plan_reports_sequences_and_warns_when_an_epoch_has_few_optimizer_steps(tmp_path):
+    model = prepared(tmp_path)
+    provider = aws.SageMakerProvider(session_factory=lambda _: pytest.fail("planning contacted AWS"))
+    separate = provider.plan(tmp_path, "sft-test", aws.SageMakerSFTSettings(aws=config(), batch_size=1))
+    # The default fixture's two targets are not prefixes of one another, so nothing merges.
+    assert separate["training_examples"]["train"] == {
+        "conversations": 1, "sequences": 2, "targets": 2, "tokens": 8, "per_target_tokens": 8,
+        "supervised_tokens": 4, "max_sequence_tokens": 4}
+    assert separate["training_examples"]["optimizer_steps_per_epoch"] == 2
+    write_token_cache(tmp_path, model, renderer=nested_renderer())
+    merged = provider.plan(tmp_path, "sft-test", aws.SageMakerSFTSettings(aws=config(), batch_size=1))
+    assert merged["training_examples"]["train"] == {
+        "conversations": 1, "sequences": 1, "targets": 2, "tokens": 8, "per_target_tokens": 12,
+        "supervised_tokens": 2, "max_sequence_tokens": 8}
+    assert merged["training_examples"]["single_pass"] is True
+    assert merged["training_examples"]["optimizer_steps_per_epoch"] == 1
+    assert any("Only 1 optimizer step(s) per epoch" in warning for warning in merged["warnings"])
+    assert merged["input_sha256"]["tokens/train.jsonl"] != separate["input_sha256"]["tokens/train.jsonl"]
+    expanded = provider.plan(tmp_path, "sft-test", aws.SageMakerSFTSettings(aws=config(), batch_size=1, single_pass=False))
+    assert expanded["training_examples"]["optimizer_steps_per_epoch"] == 2
+    assert expanded["worker_settings"]["single_pass"] is False
+    assert expanded["input_sha256"] == merged["input_sha256"], "the switch must not need a second render"
+
+
+def test_token_cache_renders_once_and_again_only_after_prepared_data_changes(tmp_path, monkeypatch):
+    import shutil
+
+    model = prepared(tmp_path)
+    provider = aws.SageMakerProvider(session_factory=lambda _: pytest.fail("planning contacted AWS"))
+    settings = aws.SageMakerSFTSettings(aws=config(), batch_size=1)
+    renders = []
+
+    def load(spec):
+        renders.append(spec.name)
+        return nested_renderer()
+
+    monkeypatch.setattr(rendering, "load_training_renderer", load)
+    provider.plan(tmp_path, "sft-test", settings)
+    assert renders == [], "a current cache is reused"
+    shutil.rmtree(tmp_path / "tokens")
+    first = provider.plan(tmp_path, "sft-test", settings)
+    assert renders == [model.name] and first["training_examples"]["train"]["sequences"] == 1
+    provider.plan(tmp_path, "sft-test", settings)
+    assert renders == [model.name]
+    # A damaged token file or changed prepared data is never reused.
+    with (tmp_path / "tokens/train.jsonl").open("a") as handle:
+        handle.write("\n")
+    provider.plan(tmp_path, "sft-test", settings)
+    assert len(renders) == 2
+    rows = _load_jsonl(tmp_path / "prepared/test.jsonl")
+    _jsonl_dump(tmp_path / "prepared/test.jsonl", [dict(rows[0], note="changed")])
+    provider.plan(tmp_path, "sft-test", settings)
+    assert len(renders) == 3
+
+
+def test_worker_rejects_token_files_from_other_prepared_data_or_changed_tokens(tmp_path):
+    prepared(tmp_path)
+    run = tmp_path / "run"
+    provider = aws.SageMakerProvider(session_factory=lambda _: FakeAWS())
+    provider.train(tmp_path, run, "sft-test", aws.SageMakerSFTSettings(aws=config()), confirm=True)
+    assert read_bundle(run / "input")[0]["schema_version"] == 2
+    bundle_path = run / "input/bundle.json"
+    bundle = _load_json(bundle_path)
+    # A token manifest that names other prepared data, with consistent bundle checksums.
+    manifest_path = run / "input/tokens/manifest.json"
+    manifest = _load_json(manifest_path)
+    _json_dump(manifest_path, manifest | {"prepared_sha256": dict(manifest["prepared_sha256"], **{"train.jsonl": "0" * 64})})
+    from smithtune.training.contracts import sha256_file
+    _json_dump(bundle_path, bundle | {"files": bundle["files"] | {"tokens/manifest.json": sha256_file(manifest_path)}})
+    with pytest.raises(PipelineError, match="not rendered from this bundle"):
+        read_bundle(run / "input")
+    _json_dump(manifest_path, manifest)
+    _json_dump(bundle_path, bundle)
+    read_bundle(run / "input")
+    with (run / "input/tokens/validation.jsonl").open("a") as handle:
+        handle.write("\n")
+    with pytest.raises(PipelineError, match="checksum mismatch: tokens/validation.jsonl"):
+        read_bundle(run / "input")
+    # A version-1 bundle never lists token files, and version 2 always does.
+    for version, files in ((1, bundle["files"]), (2, {name: digest for name, digest in bundle["files"].items() if not name.startswith("tokens/")})):
+        _json_dump(bundle_path, bundle | {"schema_version": version, "files": files})
+        with pytest.raises(PipelineError, match="bundle must identify"):
+            read_bundle(run / "input")
+
+
+def test_cli_rendering_switch_is_sagemaker_only(tmp_path):
+    path = tmp_path / "aws.json"
+    _json_dump(path, asdict(config()))
+    parser = cli._parser()
+    args = parser.parse_args(["plan", "--provider", "sagemaker", "--aws-config", str(path)])
+    assert cli._settings_from_args(args).single_pass is True
+    args = parser.parse_args(["plan", "--provider", "sagemaker", "--aws-config", str(path), "--aws-rendering", "per-target"])
+    assert cli._settings_from_args(args).single_pass is False
+    for provider in ("fireworks", "baseten"):
+        args = parser.parse_args(["plan", "--provider", provider, "--aws-rendering", "per-target"])
+        with pytest.raises(PipelineError, match="requires --provider sagemaker"):
+            cli._settings_from_args(args)
+    with pytest.raises(PipelineError, match="single_pass"):
+        aws.SageMakerSFTSettings(aws=config(), single_pass="yes").validate()

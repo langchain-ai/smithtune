@@ -7,10 +7,12 @@ where each merged per-target datum ended. Labels are unshifted, as elsewhere.
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import asdict
+import json
 from pathlib import Path
 
-from smithtune.artifacts import _json_dump, _jsonl_dump, _load_json, _load_jsonl
+from smithtune.artifacts import _json_dump, _jsonl_dump, _load_json
 from smithtune.providers.base import ModelSpec, PipelineError
 from smithtune.rendering import TokenSequence, coalesce_nested_datums, render_row_tokens
 
@@ -95,12 +97,17 @@ def read_token_manifest(directory: Path) -> dict:
     return manifest
 
 
-def read_token_split(directory: Path, split: str, *, max_seq_len: int) -> list[list[TokenSequence]]:
-    """Return a split's conversations, each a list of sequences, exactly as written."""
+def iter_token_split(directory: Path, split: str, *, max_seq_len: int) -> Iterator[list[TokenSequence]]:
+    """Yield a split's conversations one at a time, each a list of sequences, as written.
+
+    Per-target files for long conversations reach gigabytes, so records are
+    read line by line and a conversation is released once the caller moves on.
+    """
     if split not in TOKEN_SPLITS:
         raise PipelineError("token files exist for the train and validation splits only")
-    conversations: list[list[TokenSequence]] = []
-    for record in _load_jsonl(Path(directory) / f"{split}.jsonl"):
+    count = 0
+    current: list[TokenSequence] = []
+    for record in _records(Path(directory) / f"{split}.jsonl"):
         tokens, spans, ends = (record.get(name) if isinstance(record, dict) else None
                                for name in ("input_ids", "spans", "datum_ends"))
         position = record.get("conversation") if isinstance(record, dict) else None
@@ -110,7 +117,7 @@ def read_token_split(directory: Path, split: str, *, max_seq_len: int) -> list[l
                 or any(type(end) is not int for end in ends) or ends != sorted(set(ends))
                 or ends[0] < 1 or ends[-1] != len(tokens)
                 or type(position) is not int or position < 0
-                or position not in (len(conversations) - 1, len(conversations))):
+                or position not in ((count - 1, count) if current else (count,))):
             raise PipelineError(f"invalid {split} token record")
         weights, previous = [0.0] * len(tokens), 0
         for span in spans:
@@ -119,9 +126,61 @@ def read_token_split(directory: Path, split: str, *, max_seq_len: int) -> list[l
                 raise PipelineError(f"invalid {split} loss span")
             weights[span[0]:span[1]] = [1.0] * (span[1] - span[0])
             previous = span[1]
-        if position == len(conversations):
-            conversations.append([])
-        conversations[-1].append(TokenSequence(tokens, weights, ends))
-    if not conversations:
+        if current and position == count:
+            yield current
+            current = []
+        if not current:
+            count += 1
+        current.append(TokenSequence(tokens, weights, ends))
+    if not current:
         raise PipelineError(f"no {split} token records")
-    return conversations
+    yield current
+
+
+def read_token_split(directory: Path, split: str, *, max_seq_len: int) -> list[list[TokenSequence]]:
+    return list(iter_token_split(directory, split, max_seq_len=max_seq_len))
+
+
+def _records(path: Path) -> Iterator[dict]:
+    try:
+        # Only an ASCII newline separates records, as _jsonl_dump writes them.
+        with path.open(encoding="utf-8", newline="\n") as handle:
+            for line in handle:
+                if line.strip():
+                    yield json.loads(line)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise PipelineError(f"cannot read valid JSONL from {path}: {exc}") from exc
+
+
+def ensure_token_files(data_dir: Path, model: ModelSpec, rows: dict[str, list[dict]]) -> tuple[Path, dict]:
+    """Return token files rendered from the current prepared data, rendering only when stale.
+
+    The cache under ``<data-dir>/tokens`` is bound to the prepared files' hashes
+    and the prepared model identity; submission copies and hash-checks it like
+    the prepared files.
+    """
+    import os
+    import shutil
+    import tempfile
+
+    from smithtune.rendering import load_training_renderer
+    from smithtune.training.contracts import PREPARED_FILES, sha256_file
+
+    data_dir = Path(data_dir)
+    prepared = {name: sha256_file(data_dir / "prepared" / name) for name in PREPARED_FILES}
+    directory = data_dir / "tokens"
+    if (directory / "manifest.json").exists():
+        try:
+            manifest = read_token_manifest(directory)
+            if (manifest.get("prepared_sha256") == prepared and manifest.get("model") == asdict(model)
+                    and all(sha256_file(directory / name) == digest for name, digest in manifest["files"].items())):
+                return directory, manifest
+        except (PipelineError, OSError):
+            pass  # A damaged or foreign cache is rendered again.
+    renderer = load_training_renderer(model)
+    with tempfile.TemporaryDirectory(prefix=".tokens-", dir=data_dir) as scratch:
+        manifest = write_token_files(rows, model, renderer, Path(scratch) / "tokens", prepared_sha256=prepared)
+        if directory.exists():
+            shutil.rmtree(directory)
+        os.replace(Path(scratch) / "tokens", directory)
+    return directory, manifest
