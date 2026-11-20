@@ -66,3 +66,68 @@ def test_empty_and_malformed_inputs():
     with pytest.raises(PipelineError, match="equal nonzero length"):
         coalesce_nested_datums([TokenDatum([1, 2], [1.0])])
     assert expand_token_sequence(TokenSequence([1, 2], [0.0, 1.0], [2]))[0].token_weights == [0.0, 1.0]
+
+
+def _rows():
+    from tests.binding_fixtures import bound_row
+
+    def row(example_id):
+        return bound_row({"messages": MESSAGES, "tools": TOOLS, "_source": {
+            "example_id": example_id, "source_scope": "thread", "source_scope_id": example_id}})
+
+    return {"train": [row("first"), row("second")], "validation": [row("held-out")]}
+
+
+def test_token_files_round_trip_to_the_same_sequences_and_datums(tmp_path):
+    from smithtune.rendering import render_row_tokens
+    from smithtune.training.tokens import read_token_manifest, read_token_split, write_token_files
+
+    model = baseten.DEFAULT_MODEL
+    renderer = HFRenderer(model, _tokenizer())
+    rows = _rows()
+    manifest = write_token_files(rows, model, renderer, tmp_path / "tokens", prepared_sha256={"train.jsonl": "a" * 64})
+    assert read_token_manifest(tmp_path / "tokens") == manifest
+    datums = render_row_tokens(rows["train"][0], model, renderer=renderer)
+    train = manifest["splits"]["train"]
+    assert (train["conversations"], train["sequences"], train["targets"]) == (2, 2, 6)
+    assert train["per_target_tokens"] == 2 * sum(len(datum.token_ids) for datum in datums)
+    assert train["tokens"] == 2 * len(datums[-1].token_ids) == 2 * train["max_sequence_tokens"]
+    assert train["supervised_tokens"] == 2 * sum(sum(datum.token_weights) for datum in datums)
+    conversations = read_token_split(tmp_path / "tokens", "train", max_seq_len=model.training_context_limit)
+    assert [len(conversation) for conversation in conversations] == [1, 1]
+    [expected] = coalesce_nested_datums(datums)
+    assert conversations[0][0] == expected
+    assert [(item.token_ids, item.token_weights) for item in expand_token_sequence(conversations[1][0])] == [
+        (datum.token_ids, datum.token_weights) for datum in datums]
+    assert len(read_token_split(tmp_path / "tokens", "validation", max_seq_len=model.training_context_limit)) == 1
+
+
+@pytest.mark.parametrize("change", [
+    {"conversation": -1}, {"conversation": 1}, {"spans": []}, {"spans": [[2, 2]]}, {"spans": [[0, 10_000]]},
+    {"spans": [[4, 6], [5, 7]]}, {"datum_ends": [3]}, {"datum_ends": [5, 3]}, {"input_ids": [1, -2, 3, 4, 5, 6, 7, 8]},
+])
+def test_malformed_token_records_are_rejected(tmp_path, change):
+    from smithtune.artifacts import _jsonl_dump
+    from smithtune.training.tokens import read_token_split
+
+    record = {"conversation": 0, "example_id": "e", "input_ids": [1, 2, 3, 4, 5, 6, 7, 8], "spans": [[2, 4], [6, 8]],
+              "datum_ends": [4, 8]}
+    _jsonl_dump(tmp_path / "train.jsonl", [record])
+    [[sequence]] = read_token_split(tmp_path, "train", max_seq_len=8)
+    assert sequence.token_weights == [0, 0, 1, 1, 0, 0, 1, 1] and sequence.datum_ends == [4, 8]
+    _jsonl_dump(tmp_path / "train.jsonl", [record | change])
+    with pytest.raises(PipelineError, match="invalid train"):
+        read_token_split(tmp_path, "train", max_seq_len=8)
+    _jsonl_dump(tmp_path / "train.jsonl", [record])
+    with pytest.raises(PipelineError, match="invalid train"):
+        read_token_split(tmp_path, "train", max_seq_len=7)
+
+
+def test_token_writer_applies_the_trainer_length_limit_per_target(tmp_path):
+    from dataclasses import replace
+
+    from smithtune.training.tokens import write_token_files
+
+    model = replace(baseten.DEFAULT_MODEL, max_seq_len=64, trainer_max_seq_len=64)
+    with pytest.raises(PipelineError, match="example first: rendered target exceeds max_seq_len"):
+        write_token_files(_rows(), model, HFRenderer(model, _tokenizer()), tmp_path / "tokens", prepared_sha256={})
