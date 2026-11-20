@@ -199,3 +199,74 @@ def test_settings_reject_unbounded_or_invalid_limits():
             EvaluationSettings(**values).validate()
     assert evaluation.evaluation_status(3, 4) == {"status": "incomplete", "completed": 3, "total": 4}
     assert evaluation.evaluation_status(1, 4, error_kind="out_of_memory")["status"] == "failed"
+
+
+def test_requests_carry_prompt_and_stop_tokens_and_answers_come_back_as_token_ids(tmp_path, monkeypatch):
+    from smithtune.artifacts import _jsonl_dump
+    from smithtune.providers.baseten import sampling_formats
+    from smithtune.training.evaluation import build_requests, read_requests
+
+    # Two native stops, as GLM has; each must be a single token.
+    monkeypatch.setattr(sampling_formats, "stop_sequences", lambda renderer, spec: ["<user>", "<observation>"])
+    encodings = {"<user>": [30], "<observation>": [31]}
+    formatter = SimpleNamespace(prompt_tokens=lambda messages, tools=None: [4] * len(messages),
+                                tokenizer=SimpleNamespace(encode=lambda text, add_special_tokens=False: encodings[text]))
+    settings = EvaluationSettings(max_new_tokens=4, max_cases=5)
+    requests = build_requests(CASES, formatter, SPEC, settings)
+    assert [(item["id"], item["prompt_ids"], item["stop_token_ids"]) for item in requests] == [
+        ("a", [4], [30, 31]), ("b", [4, 4, 4], [30, 31])]
+    assert requests[1]["request_sha256"]["tuned"] == request_sha256(CASES[1]["messages"], "tuned", 4, CASES[1]["tools"])
+    (tmp_path / "evaluation").mkdir()
+    _jsonl_dump(tmp_path / "evaluation/requests.jsonl", requests)
+    bundle = {"files": {"evaluation/requests.jsonl": "checked-by-read_bundle"}}
+    assert read_requests(tmp_path, {"files": {}}, CASES, settings) is None
+    by_id = read_requests(tmp_path, bundle, CASES, settings)
+    model, seen = Model(), []
+
+    def generate(m, tokens, *, device, eos_token_id, max_new_tokens):
+        seen.append((list(tokens), eos_token_id))
+        return {"tokens": [7, 31], "prompt_tokens": len(tokens), "output_tokens": 2, "elapsed_seconds": 0.0, "stop_reason": "stop"}
+
+    def parse(*_args, **_kwargs):
+        raise AssertionError("a job answering bundled requests must not parse")
+
+    status = generate_predictions(model, None, SPEC, CASES, settings, device="cpu", output_path=tmp_path / "p.jsonl",
+                                  generate=generate, parse=parse, requests=by_id)
+    assert status == {"status": "complete", "completed": 4, "total": 4}
+    assert seen[0] == ([4], [30, 31]) and seen[1] == ([4, 4, 4], [30, 31])
+    records = load_predictions(tmp_path / "p.jsonl")
+    assert all(record["schema_version"] == 3 and record["output_ids"] == [7, 31] and "candidate" not in record
+               for record in records.values())
+    assert records[("b", "base")]["request_sha256"] == requests[1]["request_sha256"]["base"]
+    # Saved token answers resume like parsed ones.
+    assert generate_predictions(model, None, SPEC, CASES, settings, device="cpu", output_path=tmp_path / "p.jsonl",
+                                generate=parse, parse=parse, requests=by_id)["completed"] == 4
+    for change in ({"max_new_tokens": 5}, {"request_sha256": {"base": "x", "tuned": "y"}}, {"prompt_ids": [1, -1]}, {"stop_token_ids": []}):
+        _jsonl_dump(tmp_path / "evaluation/requests.jsonl", [requests[0] | change, requests[1]])
+        with pytest.raises(PipelineError, match="generation request"):
+            read_requests(tmp_path, bundle, CASES, settings)
+    _jsonl_dump(tmp_path / "evaluation/requests.jsonl", requests[::-1])
+    with pytest.raises(PipelineError, match="do not match the evaluation cases"):
+        read_requests(tmp_path, bundle, CASES, settings)
+    encodings["<observation>"] = [31, 32]
+    with pytest.raises(PipelineError, match="single-token native stops"):
+        build_requests(CASES, formatter, SPEC, settings)
+
+
+@pytest.mark.parametrize(("stops", "reason"), [(9, "stop"), ([8, 9], "stop"), ([8], "length"), (8, "length")])
+def test_generation_stops_on_any_of_several_stop_tokens(stops, reason):
+    torch = pytest.importorskip("torch")
+    from smithtune.training.inference import generate_tokens
+
+    calls = {}
+
+    class Generator:
+        def generate(self, input_ids, **kwargs):
+            calls.update(kwargs)
+            return torch.cat([input_ids, torch.tensor([[7, 9]])], dim=1)
+
+    result = generate_tokens(Generator(), [1, 2, 3], device="cpu", eos_token_id=stops, max_new_tokens=4)
+    assert (result["tokens"], result["stop_reason"], result["prompt_tokens"]) == ([7, 9], reason, 3)
+    first = stops if isinstance(stops, int) else stops[0]
+    assert calls["pad_token_id"] == first
+    assert calls["eos_token_id"] == (stops if isinstance(stops, int) or len(stops) > 1 else stops[0])

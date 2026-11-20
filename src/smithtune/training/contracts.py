@@ -29,6 +29,8 @@ CPU_TRAINING_PROFILES = frozenset({"qwen3p5-0p8b-test"})
 WORKER_DEVICES = ("cpu", "cuda:0")
 PREPARED_FILES = ("manifest.json", "train.jsonl", "validation.jsonl", "test.jsonl")
 OPTIONAL_BUNDLE_FILES = ("evaluation/cases.jsonl", "evaluation/settings.json")
+# Prompt token IDs for those cases, so a job can answer them without a formatter.
+EVALUATION_REQUEST_FILE = "evaluation/requests.jsonl"
 # Version 2 ships rendered token files; a version-1 bundle is rendered by the worker.
 BUNDLE_SCHEMA_VERSION = 2
 TOKEN_BUNDLE_FILES = TOKEN_FILES

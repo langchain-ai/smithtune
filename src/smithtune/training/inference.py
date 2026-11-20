@@ -36,9 +36,10 @@ def last_logits(model, tokens: list[int], device):
     return logits
 
 
-def generate_tokens(model, tokens: list[int], *, device, eos_token_id: int, max_new_tokens: int) -> dict:
+def generate_tokens(model, tokens: list[int], *, device, eos_token_id: int | list[int], max_new_tokens: int) -> dict:
     import torch
 
+    stops = [eos_token_id] if isinstance(eos_token_id, int) else list(eos_token_id)
     ids = torch.tensor([tokens], dtype=torch.long, device=device)
     if device != "cpu":
         torch.cuda.synchronize()
@@ -46,7 +47,7 @@ def generate_tokens(model, tokens: list[int], *, device, eos_token_id: int, max_
     with torch.inference_mode():
         output = model.generate(input_ids=ids, attention_mask=torch.ones_like(ids),
                                 do_sample=False, max_new_tokens=max_new_tokens, use_cache=True,
-                                eos_token_id=eos_token_id, pad_token_id=eos_token_id)
+                                eos_token_id=stops[0] if len(stops) == 1 else stops, pad_token_id=stops[0])
     if device != "cpu":
         torch.cuda.synchronize()
     completion = output[0, len(tokens):].tolist()
@@ -54,5 +55,5 @@ def generate_tokens(model, tokens: list[int], *, device, eos_token_id: int, max_
         raise PipelineError("reloaded model returned no completion tokens")
     return {"tokens": completion, "prompt_tokens": len(tokens), "output_tokens": len(completion),
             "elapsed_seconds": time.monotonic() - started,
-            "stop_reason": "stop" if completion[-1] == eos_token_id else "length"}
+            "stop_reason": "stop" if completion[-1] in stops else "length"}
 

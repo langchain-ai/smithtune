@@ -19,6 +19,7 @@ from smithtune.inference_contract import json_sha256
 from smithtune.providers.base import PipelineError
 
 EVALUATION_FILES = ("evaluation/cases.jsonl", "evaluation/settings.json")
+EVALUATION_REQUESTS = "evaluation/requests.jsonl"
 VARIANTS = ("base", "tuned")
 MAX_CASES_LIMIT = 500
 _stop_requested = False
@@ -129,6 +130,53 @@ def read_evaluation(input_dir: Path, bundle: dict) -> tuple[EvaluationSettings, 
     return settings, cases
 
 
+def stop_token_ids(renderer, spec) -> list[int]:
+    """Every native stop as one token ID; in-job generation stops on tokens, not strings."""
+    from smithtune.providers.baseten.sampling_formats import stop_sequences
+
+    stops = [renderer.tokenizer.encode(stop, add_special_tokens=False) for stop in stop_sequences(renderer, spec)]
+    if not stops or any(len(tokens) != 1 for tokens in stops):
+        raise PipelineError("in-job generation requires single-token native stops")
+    return [tokens[0] for tokens in stops]
+
+
+def build_requests(cases: list[dict], renderer, spec, settings: EvaluationSettings) -> list[dict]:
+    """Render each case's prompt where the formatter is installed; the job only needs token IDs."""
+    stops = stop_token_ids(renderer, spec)
+    requests = []
+    for case in cases:
+        tools = case.get("tools") or []
+        requests.append({
+            "id": case["id"], "prompt_ids": list(renderer.prompt_tokens(case["messages"], tools=tools)),
+            "stop_token_ids": stops, "max_new_tokens": settings.max_new_tokens,
+            "request_sha256": {variant: request_sha256(case["messages"], variant, settings.max_new_tokens, tools)
+                               for variant in VARIANTS},
+        })
+    return requests
+
+
+def read_requests(input_dir: Path, bundle: dict, cases: list[dict], settings: EvaluationSettings) -> dict[str, dict] | None:
+    """Return bundled generation requests by case ID, or None for bundles that render in the job."""
+    if EVALUATION_REQUESTS not in bundle.get("files", {}):
+        return None
+    requests = {}
+    for record in _load_jsonl(Path(input_dir) / EVALUATION_REQUESTS):
+        tokens, stops = (record.get(name) if isinstance(record, dict) else None for name in ("prompt_ids", "stop_token_ids"))
+        if (not isinstance(tokens, list) or not isinstance(stops, list) or not stops
+                or any(type(token) is not int or token < 0 for token in [*tokens, *stops])
+                or record.get("max_new_tokens") != settings.max_new_tokens or record.get("id") in requests):
+            raise PipelineError("invalid bundled generation request")
+        requests[record["id"]] = record
+    if list(requests) != [case["id"] for case in cases]:
+        raise PipelineError("bundled generation requests do not match the evaluation cases")
+    for case in cases:
+        expected = {variant: request_sha256(case["messages"], variant, settings.max_new_tokens, case.get("tools") or [])
+                    for variant in VARIANTS}
+        if requests[case["id"]].get("request_sha256") != expected:
+            raise PipelineError("bundled generation request differs from its evaluation case")
+    return requests
+
+
 def load_predictions(path: Path, *, repair: bool = False) -> dict[tuple[str, str], dict]:
     """Read answers written so far. A torn final line from a hard stop is dropped.
 
@@ -151,7 +199,7 @@ def load_predictions(path: Path, *, repair: bool = False) -> dict[tuple[str, str
                     path.write_text("".join(f"{item}\n" for item in lines[:index] if item.strip()), encoding="utf-8")
                 return result
             raise PipelineError("saved predictions are corrupt") from exc
-        if (not isinstance(record, dict) or record.get("schema_version") not in (1, 2) or record.get("variant") not in VARIANTS
+        if (not isinstance(record, dict) or record.get("schema_version") not in (1, 2, 3) or record.get("variant") not in VARIANTS
                 or not isinstance(record.get("case_id"), str) or not isinstance(record.get("request_sha256"), str)):
             raise PipelineError("saved predictions have an unexpected record shape")
         key = (record["case_id"], record["variant"])
@@ -182,17 +230,23 @@ def evaluation_status(completed: int, total: int, *, reason: str | None = None, 
 
 def generate_predictions(model, renderer, spec, cases, settings: EvaluationSettings, *, device, output_path: Path,
                          deadline: float | None = None, clock=time.monotonic, generate=None, parse=None,
-                         legacy_cases=None) -> dict:
-    """Append one record per (case, variant); resume only matching saved requests."""
+                         legacy_cases=None, requests: dict[str, dict] | None = None) -> dict:
+    """Append one record per (case, variant); resume only matching saved requests.
+
+    With bundled requests the job generates from prompt token IDs and saves the
+    output token IDs (record version 3); parsing happens after collection. Without
+    them it renders and parses here, as version-1 bundles expect.
+    """
     from smithtune.providers.baseten.sampling_formats import parse_completion, stop_sequences
     from smithtune.training.inference import generate_tokens
 
     generate = generate or generate_tokens
     parse = parse or parse_completion
     settings.validate()
-    stop_ids = renderer.tokenizer.encode(stop_sequences(renderer, spec)[0], add_special_tokens=False)
-    if len(stop_ids) != 1:
-        raise PipelineError("in-job generation requires one native stop token")
+    if requests is None:
+        stop_ids = renderer.tokenizer.encode(stop_sequences(renderer, spec)[0], add_special_tokens=False)
+        if len(stop_ids) != 1:
+            raise PipelineError("in-job generation requires one native stop token")
     done = validate_predictions(load_predictions(output_path), cases, settings, legacy_cases=legacy_cases)
     # Repair a torn tail only after the complete records passed identity checks.
     load_predictions(output_path, repair=True)
@@ -209,21 +263,22 @@ def generate_predictions(model, renderer, spec, cases, settings: EvaluationSetti
             if deadline is not None and clock() >= deadline:
                 return evaluation_status(len(done), total, reason="time_budget_exhausted")
             tools = case.get("tools") or []
-            tokens = renderer.prompt_tokens(case["messages"], tools=tools)
+            if requests is None:
+                tokens, stops, answer = renderer.prompt_tokens(case["messages"], tools=tools), stop_ids[0], "candidate"
+            else:
+                tokens, stops, answer = requests[case["id"]]["prompt_ids"], requests[case["id"]]["stop_token_ids"], "output_ids"
+            record = {"schema_version": 2 if requests is None else 3, "case_id": case["id"], "variant": variant,
+                      "request_sha256": request_sha256(case["messages"], variant, settings.max_new_tokens, tools)}
             if not tokens or len(tokens) + settings.max_new_tokens > spec.max_seq_len:
-                record = {"schema_version": 2, "case_id": case["id"], "variant": variant,
-                          "request_sha256": request_sha256(case["messages"], variant, settings.max_new_tokens, tools),
-                          "candidate": None, "skipped": "prompt plus output budget exceeds the model context",
-                          "prompt_tokens": len(tokens)}
+                record |= {answer: None, "skipped": "prompt plus output budget exceeds the model context",
+                           "prompt_tokens": len(tokens)}
             else:
                 with model.disable_adapter() if variant == "base" else nullcontext():
-                    generated = generate(model, tokens, device=device, eos_token_id=stop_ids[0],
+                    generated = generate(model, tokens, device=device, eos_token_id=stops,
                                          max_new_tokens=settings.max_new_tokens)
-                candidate = parse(renderer, spec, generated.pop("tokens"), generated["stop_reason"], tools=tools)
-                record = {"schema_version": 2, "case_id": case["id"], "variant": variant,
-                          "request_sha256": request_sha256(case["messages"], variant, settings.max_new_tokens, tools),
-                          "candidate": candidate, **generated,
-                          "truncated": generated["stop_reason"] == "length"}
+                output = generated.pop("tokens")
+                record |= {answer: parse(renderer, spec, output, generated["stop_reason"], tools=tools) if requests is None else output,
+                           **generated, "truncated": generated["stop_reason"] == "length"}
             with output_path.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
                 handle.flush()

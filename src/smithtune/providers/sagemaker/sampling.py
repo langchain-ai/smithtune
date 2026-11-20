@@ -72,10 +72,11 @@ class PrecomputedSampler:
         cases = _load_jsonl(cases_path)
         records = validate_predictions(load_predictions(predictions), cases, self.settings, legacy_cases=cases)
         self.records = {}
+        self._renderer = None
         for record in records.values():
             key = record["request_sha256"]
             previous = self.records.get(key)
-            if previous is not None and any(previous.get(name) != record.get(name) for name in ("candidate", "skipped")):
+            if previous is not None and any(previous.get(name) != record.get(name) for name in ("candidate", "output_ids", "skipped")):
                 raise PipelineError("saved predictions contain conflicting answers for the same replay request")
             self.records.setdefault(key, record)
         self.config = {
@@ -109,10 +110,20 @@ class PrecomputedSampler:
         record = self.records.get(request_sha256(messages, variant, max_tokens, tools))
         if record is None:
             raise PipelineError("no saved answer for this replay case; run smithtune aws evaluate-job to generate the missing answers")
-        if record.get("candidate") is None:
+        if record["schema_version"] == 3 and record.get("output_ids") is not None:
+            # The job returned token IDs; parse them here with the prepared formatter.
+            from smithtune import rendering
+            from smithtune.providers.baseten.sampling_formats import parse_completion
+
+            if self._renderer is None:
+                self._renderer = rendering.load_training_renderer(self.model)
+            candidate = parse_completion(self._renderer, self.model, list(record["output_ids"]), record["stop_reason"],
+                                         tools=list(tools) or None)
+        elif record.get("candidate") is None:
             return {"role": "assistant", "content": "",
                     "sampling": {"format_valid": False, "skipped": record.get("skipped"), "precomputed": True}}
-        candidate = deepcopy(record["candidate"])
+        else:
+            candidate = deepcopy(record["candidate"])
         candidate.setdefault("sampling", {}).update(
             precomputed=True, checkpoint=self.checkpoint if variant == "tuned" else None,
             prompt_tokens=record.get("prompt_tokens"), output_tokens=record.get("output_tokens"),

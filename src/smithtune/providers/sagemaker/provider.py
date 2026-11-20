@@ -15,8 +15,8 @@ from smithtune.models import resolve_model_options
 from smithtune.providers.sagemaker.execution import AWSJobConfig, split_s3_uri
 from smithtune.providers.base import CommonSFTSettings, ModelOptions, ModelSpec, PipelineError, TrainingOptions
 from smithtune.rendering import resolve_rendering_model
-from smithtune.training.contracts import BUNDLE_SCHEMA_VERSION, CPU_TRAINING_PROFILES, OPTIONAL_BUNDLE_FILES, PREPARED_FILES, TOKEN_BUNDLE_FILES, WORKER_MODELS, describe_sft_job, load_prepared as load_worker_prepared, sha256_file, WorkerSettings
-from smithtune.training.evaluation import EvaluationSettings, MAX_CASES_LIMIT
+from smithtune.training.contracts import BUNDLE_SCHEMA_VERSION, CPU_TRAINING_PROFILES, EVALUATION_REQUEST_FILE, OPTIONAL_BUNDLE_FILES, PREPARED_FILES, TOKEN_BUNDLE_FILES, WORKER_MODELS, describe_sft_job, load_prepared as load_worker_prepared, sha256_file, WorkerSettings
+from smithtune.training.evaluation import EvaluationSettings, MAX_CASES_LIMIT, build_requests
 from smithtune.training.tokens import ensure_token_files
 
 
@@ -261,7 +261,7 @@ class SageMakerProvider:
                     raise PipelineError("token files changed during staging; create a new run")
             if replay is not None:
                 staged = stage_evaluation(data_dir, bundle, replay, settings, run_id)
-                if staged["files"] != {name: plan["input_sha256"][name] for name in OPTIONAL_BUNDLE_FILES}:
+                if staged["files"] != {name: plan["input_sha256"][name] for name in staged["files"]}:
                     raise PipelineError("replay cases changed during staging; create a new run")
             _json_dump(bundle / "bundle.json", {
                 "schema_version": BUNDLE_SCHEMA_VERSION, "run_id": run_id, "files": plan["input_sha256"],
@@ -386,6 +386,8 @@ def stage_evaluation(data_dir, bundle_dir: Path, replay: dict, settings: SageMak
     """Write the replay cases and generation settings the worker will answer in the job."""
     import tempfile
 
+    from smithtune import rendering
+    from smithtune.artifacts import _jsonl_dump, _load_jsonl
     from smithtune.evaluation.replay import prepare_replay_evaluation
 
     output = Path(bundle_dir) / "evaluation"
@@ -407,7 +409,11 @@ def stage_evaluation(data_dir, bundle_dir: Path, replay: dict, settings: SageMak
         "schema_version": 1, "max_new_tokens": generation.max_new_tokens, "max_cases": generation.max_cases,
         "max_points_per_trajectory": generation.max_points_per_trajectory,
     })
-    files = {name: sha256_file(Path(bundle_dir) / name) for name in OPTIONAL_BUNDLE_FILES}
+    # Prompts are rendered here, where the pinned formatter is installed; the job gets token IDs.
+    spec = ModelSpec(**_load_json(Path(data_dir) / "prepared" / "manifest.json")["model"])
+    _jsonl_dump(Path(bundle_dir) / EVALUATION_REQUEST_FILE, build_requests(
+        _load_jsonl(output / "cases.jsonl"), rendering.load_training_renderer(spec), spec, generation))
+    files = {name: sha256_file(Path(bundle_dir) / name) for name in (*OPTIONAL_BUNDLE_FILES, EVALUATION_REQUEST_FILE)}
     answers = 2 * preview["cases"]
     summary = {
         "status": "planned", "run_id": run_id, "cases": preview["cases"], "rejected_cases": preview["rejected"],

@@ -17,7 +17,7 @@ import shutil
 
 from smithtune.artifacts import _json_dump, _load_json
 from smithtune.providers.base import ModelSpec, PipelineError
-from smithtune.training.contracts import LORA_TARGET_SETS, LOSS_IMPLEMENTATION, OPTIONAL_BUNDLE_FILES, PREPARED_FILES, TOKEN_BUNDLE_FILES, describe_sft_job, load_prepared, model_revision, sha256_file, write_artifact_manifest, WorkerSettings
+from smithtune.training.contracts import EVALUATION_REQUEST_FILE, LORA_TARGET_SETS, LOSS_IMPLEMENTATION, OPTIONAL_BUNDLE_FILES, PREPARED_FILES, TOKEN_BUNDLE_FILES, describe_sft_job, load_prepared, model_revision, sha256_file, write_artifact_manifest, WorkerSettings
 from smithtune.rendering import load_training_renderer, render_row_tokens
 
 
@@ -184,7 +184,7 @@ def read_bundle(input_dir: Path):
     # Version 2 also ships the rendered token files; version 1 is rendered here.
     required = {*PREPARED_FILES, *(TOKEN_BUNDLE_FILES if bundle["schema_version"] == 2 else ())}
     if (not isinstance(files, dict) or not required <= set(files)
-            or not set(files) - required <= set(OPTIONAL_BUNDLE_FILES)):
+            or not set(files) - required <= {*OPTIONAL_BUNDLE_FILES, EVALUATION_REQUEST_FILE}):
         raise PipelineError("bundle must identify every prepared file and only known optional files")
     for name, expected in files.items():
         path = input_dir / ("prepared" if name in PREPARED_FILES else ".") / name
@@ -435,19 +435,20 @@ def run(input_dir: Path, model_dir: Path, checkpoint_dir: Path, *, device: str |
         # Training is complete and exported; evaluation outcome is recorded separately.
         del model, base
         result["evaluation"] = evaluate_export(input_dir, model_dir, checkpoint_dir, spec, evaluation,
-                                               device=device, deadline=deadline)
+                                               device=device, deadline=deadline, bundle=bundle)
         _json_dump(model_dir / "result.json", result)
         write_artifact_manifest(model_dir)
     return result
 
 
 def evaluate_export(input_dir: Path, model_dir: Path, checkpoint_dir: Path, spec: ModelSpec, evaluation, *,
-                    device: str, deadline: float | None = None, adapter_dir: Path | None = None, legacy_cases=None) -> dict:
+                    device: str, deadline: float | None = None, adapter_dir: Path | None = None, legacy_cases=None,
+                    bundle: dict | None = None) -> dict:
     """Generate base and tuned answers from the exported adapter; never raise."""
     import gc
     import shutil as _shutil
     import torch
-    from smithtune.training.evaluation import evaluation_status, generate_predictions, write_evaluation_summary
+    from smithtune.training.evaluation import evaluation_status, generate_predictions, read_requests, write_evaluation_summary
 
     settings, cases = evaluation
     durable = checkpoint_dir / "evaluation"
@@ -463,7 +464,9 @@ def evaluate_export(input_dir: Path, model_dir: Path, checkpoint_dir: Path, spec
         from smithtune.training.inference import verify_loaded_adapter
 
         adapter_dir = adapter_dir or (model_dir / "adapter")
-        renderer = load_training_renderer(spec)
+        # Bundled requests carry prompt token IDs; only older bundles are rendered and parsed here.
+        requests = read_requests(input_dir, bundle or {}, cases, settings)
+        renderer = load_training_renderer(spec) if requests is None else None
         base = AutoModelForImageTextToText.from_pretrained(
             spec.base_model, revision=model_revision(spec), trust_remote_code=False,
             dtype=torch.float32 if device == "cpu" else torch.bfloat16, attn_implementation="sdpa",
@@ -472,7 +475,8 @@ def evaluate_export(input_dir: Path, model_dir: Path, checkpoint_dir: Path, spec
         verify_loaded_adapter(model, adapter_dir)
         report_stage("evaluation_generation")
         status = generate_predictions(model, renderer, spec, cases, settings, device=device,
-                                      output_path=durable / "predictions.jsonl", deadline=deadline, legacy_cases=legacy_cases)
+                                      output_path=durable / "predictions.jsonl", deadline=deadline, legacy_cases=legacy_cases,
+                                      requests=requests)
     except Exception as exc:
         diagnostic = failure_diagnostics(exc)
         print(json.dumps(diagnostic), flush=True)
@@ -530,7 +534,7 @@ def run_evaluation_only(input_dir: Path, model_dir: Path, checkpoint_dir: Path, 
     legacy_cases = evaluation[1] if original_cases_hash == bundle["files"]["evaluation/cases.jsonl"] else None
     result["evaluation"] = evaluate_export(input_dir, model_dir, checkpoint_dir, spec, evaluation, device=device,
                                            deadline=deadline, adapter_dir=input_dir / "export/adapter",
-                                           legacy_cases=legacy_cases)
+                                           legacy_cases=legacy_cases, bundle=bundle)
     result["evaluation_job"] = {"operation": "evaluation_only", "source_run_id": exported["run_id"]}
     _json_dump(model_dir / "result.json", result)
     write_artifact_manifest(model_dir)

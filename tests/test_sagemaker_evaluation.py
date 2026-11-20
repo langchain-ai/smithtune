@@ -317,3 +317,62 @@ def test_precomputed_sampler_does_not_overwrite_conflicting_requests(tmp_path, s
     else:
         with pytest.raises(PipelineError, match="conflicting answers"):
             PrecomputedSampler(model, "sagemaker://run/adapter@epoch-2", artifact)
+
+
+def test_new_bundles_answer_from_token_requests_and_are_parsed_after_collection(staged, monkeypatch):
+    from smithtune.artifacts import _load_jsonl
+    from smithtune.providers.baseten import sampling_formats
+    from smithtune.training import inference
+
+    requests = _load_jsonl(staged.run / "input/evaluation/requests.jsonl")
+    cases = _load_jsonl(staged.run / "input/evaluation/cases.jsonl")
+    assert [item["id"] for item in requests] == [case["id"] for case in cases]
+    assert all(item["stop_token_ids"] == [2] and item["max_new_tokens"] == 4 and item["prompt_ids"] for item in requests)
+    assert "evaluation/requests.jsonl" in _load_json(staged.run / "input/bundle.json")["files"]
+    monkeypatch.setattr(inference, "generate_tokens", lambda model, tokens, **k: {
+        "tokens": [5, 2], "prompt_tokens": len(tokens), "output_tokens": 2, "elapsed_seconds": 0.0, "stop_reason": "stop"})
+
+    def no_parse(*_args, **_kwargs):
+        raise AssertionError("the job must not parse answers for a bundle with requests")
+
+    monkeypatch.setattr(sampling_formats, "parse_completion", no_parse)
+    # The formatter is unavailable for prompts and parsing inside the job.
+    monkeypatch.setattr(staged.renderer, "prompt_tokens", no_parse)
+    output = staged.data / "model"
+    result = worker.run(staged.run / "input", output, staged.data / "checkpoints", device="cpu")
+    assert result["evaluation"] == {"status": "complete", "completed": 4, "total": 4}
+    records = _load_jsonl(output / "evaluation/predictions.jsonl")
+    assert all(record["schema_version"] == 3 and record["output_ids"] == [5, 2] and "candidate" not in record for record in records)
+    finish_job(staged, output)
+    collect(staged.run, provider=staged.provider)
+    model, checkpoint, artifact_dir, _summary = checkpoint_from_run(staged.data, staged.run)
+    sampler = PrecomputedSampler(model, checkpoint, artifact_dir)
+    parsed = []
+
+    def parse(renderer, spec, tokens, stop_reason, tools=None):
+        parsed.append((tokens, stop_reason, tools))
+        return {"role": "assistant", "content": "token5", "sampling": {"format_valid": True, "stop_reason": stop_reason}}
+
+    monkeypatch.setattr(sampling_formats, "parse_completion", parse)
+    case = cases[0]
+    contract = tool_contract(case["tools"]) if case.get("tools") else None
+    answer = sampler.generate(checkpoint, case["messages"], 4, request_contract=contract)
+    assert answer["content"] == "token5" and answer["sampling"]["precomputed"] and answer["sampling"]["output_tokens"] == 2
+    assert parsed[0][:2] == ([5, 2], "stop")
+    assert sampler.generate(model.base_model, case["messages"], 4, request_contract=contract)["sampling"]["checkpoint"] is None
+
+
+def test_bundle_without_requests_is_rendered_and_parsed_in_the_job_as_before(staged, monkeypatch):
+    from smithtune.artifacts import _load_jsonl
+
+    stopping_generation(monkeypatch)
+    bundle_path = staged.run / "input/bundle.json"
+    bundle = _load_json(bundle_path)
+    del bundle["files"]["evaluation/requests.jsonl"]
+    _json_dump(bundle_path, bundle)
+    (staged.run / "input/evaluation/requests.jsonl").unlink()
+    output = staged.data / "model"
+    result = worker.run(staged.run / "input", output, staged.data / "checkpoints", device="cpu")
+    assert result["evaluation"] == {"status": "complete", "completed": 4, "total": 4}
+    records = _load_jsonl(output / "evaluation/predictions.jsonl")
+    assert all(record["schema_version"] == 2 and record["candidate"]["content"] == "token5" for record in records)
