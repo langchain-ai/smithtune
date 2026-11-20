@@ -7,9 +7,10 @@ files, submit the same worker, track the job and collect its output.
 ```text
 LangSmith conversations
   → preparation: source splits, per-assistant tools, native rendering identity
+  → token files: rendered once on the operator's machine, nested targets merged
   → SageMaker adapter: S3 bundle, explicit compute, submit and monitor
-  → shared training worker
-      Transformers + PEFT LoRA + TRL SFTTrainer
+  → training engine, reading only the bundle
+      today: Transformers + PEFT LoRA + TRL SFTTrainer
   → selected adapter export + optional base/tuned replay answers in S3
   → collect and verify locally
   → existing replay judges and LangSmith comparison
@@ -24,6 +25,8 @@ this worker does not claim identical optimizers or results.
 | Question | Current choice |
 | --- | --- |
 | Which libraries? | Transformers implements the model, PEFT supplies LoRA, and TRL SFTTrainer manages training over PyTorch. TRL is the default; the Torch reference loop remains selectable for tests. |
+| What does a trainer read? | Token files, not conversations: token IDs, the spans that carry loss and, for evaluation, prompt token IDs. Rendering and answer parsing stay where SmithTune's pinned formatter is installed, so a trainer's image needs none of it. |
+| Can a different trainer be used? | That is the purpose of the engine profile in `training/engines.py`. A bundle names the engine it was staged for and a worker refuses any other. One engine exists; a second would bring its own image and profile and return the same result fields. |
 | One worker for AWS and GCP? | Yes, that is the intended boundary. `training/worker.py` accepts local input, model-output and checkpoint directories. No cloud SDK calls belong in the training loop. |
 | One image? | Share dependency pins, training code and export format. Keep cloud entrypoints small. AWS has a training/experimental-serving image; a shared base can follow once Vertex requirements are known. |
 | How is compute chosen? | Explicit hardware and runtime settings. Qualify model, precision, LoRA targets/rank, rendered length and microbatch size by measurement. Parameter count alone does not prove GPU fit. |
@@ -55,6 +58,14 @@ call. Source conversations stay separate across train, validation and test.
 The causal label shift happens once. Each optimizer group, including the final
 partial group, is normalized by its actual count of assistant target tokens.
 
+Rendering each target with its full history repeats that history once per
+target. Where one target's example is an exact token prefix of the next, the
+token writer merges them into one sequence with every target's loss, which gives
+the same token-level losses in one pass. Whether targets nest depends on the
+formatter: GLM-5.3-Flash, DeepSeek-V4 and Qwen3.8 nest exactly on the data
+measured, and Qwen3.5 never does. Batch size counts sequences. See the
+[AWS guide](aws-training.md#token-files-and-single-pass-training).
+
 Both backends use TRL's chunked next-token loss. It skips ignored positions and
 projects scored positions through `lm_head` in 256-token checkpointed chunks.
 This removes the full-sequence vocabulary-logit allocation. CPU tests compare
@@ -71,9 +82,9 @@ Saved optimizer state alone does not establish restart support.
 
 | Layer | Files and responsibilities |
 | --- | --- |
-| Shared contracts | `training/contracts.py`: model profiles, worker settings, training description, checksummed input bundles and verified exports. |
+| Shared contracts | `training/contracts.py`: worker settings, training description, checksummed input bundles and verified exports. `training/engines.py`: the engine profile (models, weight revisions, LoRA targets, limits). `training/tokens.py`: token files and their cache. |
 | Shared recipe | `training/hf_sft.py`, `trl_trainer.py`: render, train, validate, select the best epoch and export. `training/worker.py` is the local-file CLI. |
-| In-job evaluation | `training/evaluation.py`: generate bounded base/tuned answers and save each answer durably. Judging and publication stay outside the job. |
+| In-job evaluation | `training/evaluation.py`: generate bounded base/tuned answers from prompt token IDs and save each answer's token IDs durably. Parsing, judging and publication stay outside the job. |
 | AWS submission | `providers/sagemaker/provider.py`, `execution.py`: explicit image/hardware/runtime, S3 staging, submission and durable job receipts. |
 | AWS container wrapper | `providers/sagemaker/worker.py`: map SageMaker's input, model and checkpoint directories onto the shared worker. |
 | AWS collection | `providers/sagemaker/artifacts.py`: download, safely extract and verify run/model/data identity. |
@@ -98,7 +109,10 @@ not provision hardware. CPU is supported only for the small pipeline test profil
 
 - **Offline correctness:** tiny-model training through both backends, loss and
   gradient parity, adapter export/reload, native tool parsing, HTTP behavior,
-  mocked cloud lifecycle, saved-answer lookup and recovery.
+  mocked cloud lifecycle, saved-answer lookup and recovery. Merged sequences
+  give the same group loss and gradients as their per-target examples on the
+  tiny model, and on the real OpenSWE data the GLM-5.3-Flash formatter merges
+  2,329 examples into 96 sequences with the scored tokens unchanged.
 - **GPU pipeline:** Qwen3.5-9B LoRA trained, exported, generated held-out answers
   and fed LangSmith evaluation using TRL and the chunked loss. Later synthetic
   runs reached 439/1,387 tokens on A10G, 2,538 on L4 and 18,751 on L40S. The

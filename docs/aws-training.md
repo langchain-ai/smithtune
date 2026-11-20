@@ -9,8 +9,9 @@ guarantee.
 Preparation reuses SmithTune's existing Baseten-compatible tokenizer, native
 formatter, reasoning policy, assistant masks and conversation splits. The worker
 runs Transformers + PEFT LoRA + TRL `SFTTrainer` over PyTorch inside a container
-instead of calling a remote forward/backward API. It uses the existing rendered
-tokens and explicit labels. It retains tool-result tokens as context without applying
+instead of calling a remote forward/backward API. Conversations are rendered on
+your machine into token files that the job trains from, so the container does not
+format conversations itself. It retains tool-result tokens as context without applying
 loss to them. It never truncates examples or concatenates separate conversations.
 
 ## Status
@@ -177,6 +178,40 @@ The optional cost estimate uses the supplied rate and runtime; it is not an
 invoice or spending cap. Provisioning, storage, logs and any later serving can
 add cost. Quota approval is separate from available GPU capacity.
 
+### Token files and single-pass training
+
+The first `plan` for a data directory renders its training and validation
+conversations into `<data-dir>/tokens/` and later plans reuse them. The cache is
+bound to the prepared files' hashes, so preparing again renders again. Rendering
+a large dataset takes minutes, and the files are large when nothing merges: about
+615 MB for 104 OpenSWE conversations up to 131K tokens with the Qwen3.5 formatter.
+`train` copies the token files into the job's input with checksums.
+
+Each line of `tokens/train.jsonl` and `tokens/validation.jsonl` is one sequence:
+its token IDs, the `[start, end)` spans that carry loss, and where each
+per-target example ended. SmithTune renders one example per assistant target,
+each repeating the earlier conversation with loss on that answer only. When one
+example is an exact token prefix of the next and the next puts no loss on those
+tokens, they are merged into one sequence that carries every target's loss. A
+causal model scores each position from the tokens before it, so the token-level
+losses are the same and the history is processed once. Examples that do not
+nest, for instance after a change of tools, stay separate.
+
+How much this saves depends on the formatter. Measured on the OpenSWE dataset,
+per-target examples repeat history 19 times over with the GLM-5.3-Flash formatter
+(129.5M tokens per epoch against 6.7M) and 23 times with DeepSeek-V4, and both
+nest exactly. Qwen3.5 does not nest: its formatter keeps one boundary token
+separate in the answer being trained and merged in later history. The two
+profiles this worker supports therefore train on the same examples as before.
+
+`plan` reports `training_examples`: conversations, sequences, targets, tokens and
+the repeated per-target token total for each split, plus optimizer steps per
+epoch. `--batch-size` counts sequences per optimizer step, so a merged dataset
+has far fewer steps per epoch at the same value; `plan` warns when there are
+fewer than ten. `--aws-rendering per-target` on **both** `plan` and `train`
+expands merged sequences back to one example per target from the same files.
+Fireworks and Baseten are unaffected and still receive one example per target.
+
 ### Try alternative instance sizes when capacity is unavailable
 
 AWS supports an ordered `InstancePreferences` list inside **one training job**.
@@ -214,12 +249,52 @@ instance, so select hardware that can independently hold the workload. Quotas,
 permissions and compatible hardware are still required for the alternatives.
 
 `max_pending_seconds` is required for preferences and optional for a fixed type.
-AWS's minimum is **1,800 seconds / 30 minutes**; SmithTune currently accepts up
-to one day. It limits total capacity waiting across the list, separately from
-`max_runtime_seconds`. Use `aws stop --confirm` for an earlier manual cutoff.
+AWS's minimum is **1,800 seconds / 30 minutes** and its maximum 28 days
+(2,419,200 seconds). It limits total capacity waiting across the list, separately
+from `max_runtime_seconds`. Use `aws stop --confirm` for an earlier manual cutoff.
 The CLI reports the selected type/count/rate once AWS returns the selection;
-this does not mean training has started. No Spot or reserved-plan integration
-is exposed by this prototype.
+this does not mean training has started. No Spot integration is exposed.
+
+### Reserved capacity, warm pools and remote debug
+
+Three optional fields in `aws-job.json` support longer jobs on reserved GPUs.
+None is sent to AWS unless set.
+
+```json
+{
+  "instance_type": "ml.p6-b300.48xlarge",
+  "training_plan_arn": "arn:aws:sagemaker:us-west-2:<account-id>:training-plan/<plan-name>",
+  "keep_alive_seconds": 1800,
+  "enable_remote_debug": true,
+  "max_runtime_seconds": 80000
+}
+```
+
+- `training_plan_arn` runs the job on a SageMaker training plan you have already
+  bought. SmithTune does not search for or buy plans. It needs one fixed `ml.p*`
+  instance type, the one the plan reserved, in the same region and account, and
+  cannot be combined with `instance_preferences`. `plan` then shows compute as
+  prepaid instead of an hourly estimate. SageMaker starts terminating instances
+  30 minutes before the plan's window ends. The worker reads the window's expiry
+  inside the job and stops starting epochs it could not finish before then, so
+  the best completed epoch is still exported. The first epoch always starts.
+- `keep_alive_seconds` (1 to 3,600) keeps the instance in a warm pool after the
+  job ends, so the next job with the same settings starts on it without a new
+  capacity wait. It needs a warm-pool quota for the instance type; with a quota
+  of zero AWS keeps nothing. **A warm pool is billed until it is released or
+  expires.** Stopping a job does not release it. `aws status` reports
+  `warm_pool`, and `aws stop --confirm` releases it once the job has ended and
+  the pool is available.
+- `enable_remote_debug` lets you open a shell in the running container through
+  AWS Systems Manager: `aws ssm start-session --target
+  sagemaker-training-job:<job-name>_algo-1`. The execution role needs the
+  `ssmmessages` channel permissions and your identity needs `ssm:StartSession`.
+  Whether it works on training-plan jobs has not been tested here.
+
+`max_runtime_seconds` may be up to 432,000 (five days, the default account
+quota). Instance types with a family suffix, such as `ml.p6-b300.48xlarge`, are
+accepted. The worker still uses one instance and one GPU; these settings do not
+add multi-GPU training.
 
 ## Submit only after approval
 
@@ -280,12 +355,21 @@ linear-attention projections and the MLP). The vision encoder, embeddings and
 `lm_head` are never adapted. Changing targets changes memory and what is
 learned, so repeat measurements after changing them.
 
-The worker validates file checksums and the preparation renderer version, then
-rerenders the saved canonical conversations. Each microbatch is one rendered
-datum; gradients are accumulated to `--batch-size`, normalized over active
-assistant tokens in that optimizer group, including its final partial batch.
-HF performs the causal label shift once. This specifies our objective; it does
-not claim numerical equivalence with providers' private optimizer implementations.
+The job input is a version-2 bundle: the prepared files, the token files and,
+with `--evaluate`, the replay cases and their prompt token IDs, all checksummed
+in `bundle.json`. The bundle names the training engine it was staged for
+(`hf-peft`, this worker) and a worker refuses a bundle for another engine. The
+models, LoRA target sets and limits an engine supports are listed in one profile
+in `training/engines.py`; a different trainer with its own image would add its
+own profile and read the same bundle.
+
+The worker validates the checksums and trains from the token files. Each
+microbatch is one sequence; gradients are accumulated to `--batch-size`,
+normalized over active assistant tokens in that optimizer group, including its
+final partial batch. HF performs the causal label shift once. This specifies our
+objective; it does not claim numerical equivalence with providers' private
+optimizer implementations. Bundles from earlier versions carry no token files
+and are still rendered inside the job.
 
 The default LoRA recipe targets the language model's full-attention
 `q_proj/k_proj/v_proj/o_proj` modules, with alpha `2 × rank`, no adapter dropout,
@@ -298,7 +382,10 @@ SageMaker uploads `/opt/ml/model` as a model artifact archive:
 - `adapter/`: selected PEFT adapter, **not merged standalone model weights**.
 - `tokenizer/` and `base_config/`: matching tokenizer/config assets.
 - `result.json`: model revision, dataset hashes, settings, loss history, selected
-  epoch, sequence measurements and peak GPU memory.
+  epoch, sequence measurements and peak GPU memory. Version 2 also records the
+  engine, training tokens per second for each epoch, the validation loss with
+  the adapter disabled next to the selected adapter's (`heldout`), a `parity`
+  status, and `stopped_early` when the time budget ended training.
 - `artifact.json`: versioned per-file SHA-256 manifest used during collection and
   serving. Earlier exports are upgraded locally only after their original training
   provenance is verified.
@@ -332,6 +419,17 @@ smithtune aws collect --run-dir ./runs/aws-qwen-002
 smithtune evaluate --provider sagemaker --data-dir ./data/aws-qwen \
   --run-dir ./runs/aws-qwen-002 --confirm
 ```
+
+Submission renders each replay prompt on your machine and bundles the prompt
+token IDs and stop tokens, so the job generates without a formatter and saves
+the output token IDs. `evaluate` parses them locally with the same parser the
+other providers use. Runs made before this change saved parsed answers and are
+read as before.
+
+`evaluate` refuses to publish when the tuned adapter's held-out loss is exactly
+the base model's, or when `parity` is `failed`: an adapter that was not applied
+would otherwise be compared with itself. This worker trains and generates
+through one forward path, so its parity is `same_engine`.
 
 `plan` shows the case count, the output budget, the worst-case generated
 tokens and the judge calls that `evaluate` will make. `--aws-max-cases`
@@ -560,7 +658,7 @@ in the job config. No image is automatically built or pushed by SmithTune.
 
 ```bash
 sfw uv sync --locked --extra test --extra aws --extra aws-training --python 3.12
-uv run --no-sync pytest tests/test_sagemaker*.py tests/test_open_training_*.py tests/test_hf_sft.py
+uv run --no-sync pytest tests/test_sagemaker*.py tests/test_open_training_*.py tests/test_hf_sft.py tests/test_token_sequences.py
 ```
 
 Start with synthetic data and a short context for the first approved AWS smoke
