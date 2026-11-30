@@ -141,7 +141,8 @@ preparation selects its tokenizer and formatting.
 
 ### Supported Models
 
-The following models are supported for fine-tuning:
+<details>
+<summary>Models and training context by provider</summary>
 
 | Model | Fireworks training | Baseten training | Tinker training |
 | --- | --- | --- | --- |
@@ -157,6 +158,8 @@ The following models are supported for fine-tuning:
 Each entry is the longest training sequence smithtune accepts for that model and provider,
 in tokens (K = 1,024; GLM-5.3 Flash on Fireworks is 200,064). Use `prepare --max-seq-len`
 to set a lower cap. A Baseten workspace may be approved only up to a shorter length.
+
+</details>
 
 Run `smithtune models list --provider <fireworks|baseten|tinker>` for the
 aliases and IDs supported by your installed version. See [Supported models](docs/reference.md#supported-models)
