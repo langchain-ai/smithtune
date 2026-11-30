@@ -145,14 +145,18 @@ The following models are supported for fine-tuning:
 
 | Model | Fireworks training | Baseten training | Tinker training |
 | --- | --- | --- | --- |
-| Qwen3.8 27B | ✓ | ✓ | ✓ (64K context) |
-| Kimi K3 | ✓ | ✓ | — |
-| DeepSeek V4 Flash 0731 | ✓ | — | — |
-| Muse Glimmer 30B | ✓ | — | — |
-| Qwen3.5 9B | — | ✓ | ✓ (64K context) |
-| GLM-5.3 Flash | ✓ | ✓ | — |
-| Nemotron 3 Super 120B | — | — | ✓ (64K context) |
-| Nemotron 3.5 Lightning 30B | — | — | ✓ (64K context) |
+| Qwen3.8 27B | ✓ 128K | ✓ 256K | ✓ 64K |
+| Kimi K3 | ✓ 192K | ✓ 128K | — |
+| DeepSeek V4 Flash 0731 | ✓ 256K | — | — |
+| Muse Glimmer 30B | ✓ 128K | — | — |
+| Qwen3.5 9B | — | ✓ 128K | ✓ 64K |
+| GLM-5.3 Flash | ✓ 195K | ✓ 128K | — |
+| Nemotron 3 Super 120B | — | — | ✓ 64K |
+| Nemotron 3.5 Lightning 30B | — | — | ✓ 64K |
+
+Each entry is the longest training sequence smithtune accepts for that model and provider,
+in tokens (K = 1,024; GLM-5.3 Flash on Fireworks is 200,064). Use `prepare --max-seq-len`
+to set a lower cap. A Baseten workspace may be approved only up to a shorter length.
 
 Run `smithtune models list --provider <fireworks|baseten|tinker>` for the
 aliases and IDs supported by your installed version. See [Supported models](docs/reference.md#supported-models)
