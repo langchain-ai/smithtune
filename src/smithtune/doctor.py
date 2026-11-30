@@ -43,7 +43,7 @@ def diagnose() -> dict:
     from smithtune import data_rights
 
     packages = {}
-    for name in ("smithtune", "fireworks-training-cookbook", "fireworks-ai", "baseten-loops", "tinker", "jsonschema", "langsmith", "transformers", "trl", "torch", "deepagents", "langchain-openai", "pydantic-monty"):
+    for name in ("smithtune", "fireworks-training-cookbook", "fireworks-ai", "baseten-loops", "tinker", "tml-renderers", "jsonschema", "langsmith", "transformers", "trl", "torch", "deepagents", "langchain-openai", "pydantic-monty"):
         try:
             packages[name] = version(name)
         except PackageNotFoundError:

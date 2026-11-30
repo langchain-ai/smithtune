@@ -737,7 +737,7 @@ def run_replay_evaluation(
         baseten_endpoint=baseten_endpoint,
     )
     if replay_sampler is not None and hasattr(replay_sampler, "renderer"):
-        from smithtune.native_rendering import configure_replay_reasoning
+        from smithtune.tml_rendering import configure_replay_reasoning
 
         configure_replay_reasoning(replay_sampler.renderer, plan["reasoning_policy"])
     cases = _load_jsonl(output_dir / "cases.jsonl")

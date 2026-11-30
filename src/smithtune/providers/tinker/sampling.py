@@ -47,7 +47,7 @@ class TinkerReplaySampler:
     def __init__(self, model, checkpoint: str, output_dir: Path, *, service_factory=None):
         if model.provider != "tinker" or not isinstance(checkpoint, str) or not _CHECKPOINT.fullmatch(checkpoint):
             raise PipelineError("Tinker replay requires a saved sampler checkpoint and its Tinker model")
-        from smithtune.providers.baseten.sampling_formats import PARSING_VERSION
+        from smithtune.tml_rendering import PARSING_VERSION
 
         self.model = model
         self.checkpoint = checkpoint
@@ -101,27 +101,25 @@ class TinkerReplaySampler:
 
     def generate(self, model, messages, max_tokens, json_mode=False, request_contract=None):
         import tinker
-        from smithtune.providers.baseten.sampling_formats import parse_completion, stop_sequences
+        from smithtune.tml_rendering import parse_completion
 
         if model not in self._samplers or json_mode:
             raise PipelineError("Tinker replay can sample only its checkpoint and matching base model")
         if type(max_tokens) is not int or max_tokens < 1:
             raise PipelineError("max output tokens must be positive")
         tools = list(request_contract.tools) if request_contract is not None else []
-        tokens = self.renderer.prompt_tokens(messages, tools=tools)
+        tokens, parser = self.renderer.completion(messages, tools)
         if len(tokens) + max_tokens > self.model.max_seq_len:
             raise PipelineError("replay prompt and output budget exceed model context limit")
         response = self._samplers[model].sample(
             prompt=tinker.ModelInput.from_ints(tokens), num_samples=1,
-            sampling_params=tinker.SamplingParams(
-                max_tokens=max_tokens, temperature=0, stop=stop_sequences(self.renderer, self.model),
-            ),
+            sampling_params=tinker.SamplingParams(max_tokens=max_tokens, temperature=0, stop=self.renderer.stop()),
         ).result()
         if len(response.sequences or []) != 1:
             raise PipelineError("Tinker sampler returned no unique completion")
         sequence = response.sequences[0]
         output = list(sequence.tokens or [])
-        candidate = parse_completion(self.renderer, self.model, output, sequence.stop_reason, tools=tools)
+        candidate = parse_completion(self.renderer, parser, output, sequence.stop_reason)
         candidate.setdefault("sampling", {}).update(
             checkpoint=self.checkpoint if model == self.checkpoint else None,
             prompt_tokens=len(tokens), output_tokens=len(output),

@@ -2620,6 +2620,7 @@ dependencies = [
     { name = "rich" },
     { name = "setuptools" },
     { name = "tinker" },
+    { name = "tml-renderers" },
     { name = "transformers" },
     { name = "trl" },
 ]
@@ -2654,6 +2655,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'test'", specifier = "==0.14.0" },
     { name = "setuptools", specifier = ">=84.1,<85" },
     { name = "tinker", specifier = "==0.39.2" },
+    { name = "tml-renderers", specifier = "==0.5.0" },
     { name = "transformers", specifier = "==5.10.4" },
     { name = "trl", specifier = "==1.13.0" },
     { name = "truss", marker = "extra == 'baseten-deploy'", specifier = "==0.18.30" },
@@ -2763,6 +2765,16 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/d3/d9/899a734443f110ddfb3112df26d15eaf77076930d75a78b358719c2845a0/tinker-0.39.2-cp311-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:a37060564f5c93f2567708094b05cdbc71f2b26624d7c5cd35b1b4159961d1fe", size = 514448, upload-time = "2026-11-18T21:32:02.086Z" },
     { url = "https://files.pythonhosted.org/packages/57/c0/56cab0b062469b5dc51711be9422585e8f2ac1cce8d890e0ca83c53651d8/tinker-0.39.2-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:6dad8e0cc7c9721cb8bfb055eb3c82107396d0eca24b7d9b138da51a22c5dcd7", size = 531960, upload-time = "2026-11-18T21:32:03.865Z" },
     { url = "https://files.pythonhosted.org/packages/4a/17/b56fb9a690f75a56068e7b481344a35665581e3198846b4f233942de75e2/tinker-0.39.2-cp311-abi3-win_amd64.whl", hash = "sha256:861f38599d3b9a6558f90de681491c83453e8a54c3971c376a3e52c88d98c806", size = 424164, upload-time = "2026-11-18T21:32:05.211Z" },
+]
+
+[[package]]
+name = "tml-renderers"
+version = "0.5.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4d/d0/00e2de3d26716d15c3c4fd2c8f62c522487ab9a0e71bf723d40212e4e430/tml_renderers-0.5.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:04413ef191fe52a12d0a23a5eb0338c2daaf58935b5457f625f97799a405f9be", size = 17322848, upload-time = "2026-11-25T18:54:30.265Z" },
+    { url = "https://files.pythonhosted.org/packages/9b/ce/3d67d88a2906993df5373a7216b4170c48a0e45387bfbfc059ea7aaf4b7a/tml_renderers-0.5.0-cp311-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:e1c3cc69ade3409e7d5c7c0152dd9e0d6b5faf548a20a99da2614f9297ba99f8", size = 17552520, upload-time = "2026-11-25T18:56:02.98Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/67/6730625c8e153fa22eaabdf1c69a12012d0f2d345454b6a534207e1b89b4/tml_renderers-0.5.0-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:465f2c7e33ab3f098610aa5086b06ce68e7d964053700e7fd261f873e054db14", size = 17803249, upload-time = "2026-11-25T18:57:24.741Z" },
 ]
 
 [[package]]

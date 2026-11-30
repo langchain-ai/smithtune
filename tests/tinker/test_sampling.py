@@ -18,15 +18,17 @@ CHECKPOINT = "tinker://tinker-run-1/sampler_weights/best-epoch-2"
 def renderer(monkeypatch):
     rendered = []
 
-    def prompt(messages, tools):
+    def completion(messages, tools):
         rendered.append((messages, tools))
-        return [10, 11, 12]
+        return [10, 11, 12], "parser"
 
-    monkeypatch.setattr(sampling, "load_training_renderer", lambda _: SimpleNamespace(prompt_tokens=prompt))
-    monkeypatch.setitem(sys.modules, "smithtune.providers.baseten.sampling_formats", SimpleNamespace(
-        PARSING_VERSION="test-v1", stop_sequences=lambda *_: ["<end>"],
-        parse_completion=lambda renderer, model, tokens, stop_reason, tools=None: {
-            "role": "assistant", "content": "answer", "sampling": {"format_valid": stop_reason == "stop"},
+    monkeypatch.setattr(sampling, "load_training_renderer",
+                        lambda _: SimpleNamespace(completion=completion, stop=lambda: [99]))
+    monkeypatch.setitem(sys.modules, "smithtune.tml_rendering", SimpleNamespace(
+        PARSING_VERSION="test-v1",
+        parse_completion=lambda renderer, parser, tokens, stop_reason: {
+            "role": "assistant", "content": "answer",
+            "sampling": {"format_valid": parser == "parser" and stop_reason == "stop"},
         },
     ))
     return rendered
@@ -87,7 +89,7 @@ def test_replay_samples_the_checkpoint_and_its_base_model_and_closes_the_session
     assert request["num_samples"] == 1
     assert request["sampling_params"].temperature == 0
     assert request["sampling_params"].max_tokens == 32
-    assert request["sampling_params"].stop == ["<end>"]
+    assert request["sampling_params"].stop == [99]
     assert result["sampling"] == {"format_valid": True, "checkpoint": CHECKPOINT, "prompt_tokens": 3, "output_tokens": 2}
     assert base["sampling"]["checkpoint"] is None
     assert service.holder.closed == 1

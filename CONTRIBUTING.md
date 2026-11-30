@@ -59,8 +59,13 @@ active target tokens. Run both providers' tests when changing the shared loop.
 `providers/tinker/` trains with the Tinker SDK's `ServiceClient` and samples saved
 `tinker://…/sampler_weights/…` checkpoints through `create_sampling_client`.
 Tinker serves samplers from its shared fleet, so replay owns no capacity; the
-adapter only closes its session. It shares the Hugging Face renderers and
-completion parsers with Baseten (`HF_RENDERED_PROVIDERS`); Nemotron's are Tinker-only.
+adapter only closes its session. Tinker renders, sets stop tokens, and parses
+completions with tml-renderers (`tml_rendering.py`), using the renderer Tinker
+recommends for each model. Smithtune still sets the loss weights: each assistant
+target is rendered against its own completion prompt, and only that target is
+weighted. Nemotron's thinking switch applies per agent turn: a target trains
+with thinking on when any assistant message since the last user message has
+reasoning, and replay follows the prepared reasoning policy.
 Credentials go only to the standard Tinker API. No test contacts Tinker; a paid
 smoke test is still needed after changing either adapter.
 
@@ -161,6 +166,12 @@ only identical token prefixes. The training boundary requests each final assista
 target separately, with history loss masked out. Keep its implementation version in the prepared
 identity when changing formatting or masks. Test model-specific stop tokens,
 empty reasoning, history changes, and Unicode against the pinned real tokenizers.
+
+Tinker uses `tml-renderers`, pinned exactly. Its formats and tokenizers ship in
+the package, so its tests need no Hub access, and the prepared-data identity
+records its version: upgrading it requires preparing Tinker data again. Before
+upgrading, compare rendered targets and parsed completions on real trajectories
+and check that each target still extends its completion prompt.
 
 CI also downloads the exact tokenizer revisions for each supported provider/model
 configuration and checks tools, reasoning, and loss masks without provisioning

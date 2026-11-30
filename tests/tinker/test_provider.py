@@ -150,17 +150,19 @@ def _train(provider, root, settings=None, *, run_id="approved-run", init_from_ch
     )
 
 
-def test_tinker_profiles_render_with_hugging_face_templates():
+def test_tinker_profiles_render_with_tml_renderers():
     for alias, model in tinker.MODEL_SPECS.items():
         assert model.provider == "tinker"
         resolved = tinker.TinkerProvider().model_from_options(ModelOptions(model=model.base_model))
         assert resolved == tinker.TinkerProvider().model_from_options(ModelOptions(model=alias))
     assert tinker.DEFAULT_MODEL.base_model == "Qwen/Qwen3.8-27B"
-    assert tinker.MODEL_SPECS["qwen3p5-9b"].renderer == "hf_prefix_qwen3_5"
-    for alias, renderer in (("nemotron-3-super-120b", "hf_prefix_nemotron3_super"),
-                            ("nemotron-3p5-lightning-30b", "hf_prefix_nemotron3_5_lightning")):
+    assert {alias: model.renderer for alias, model in tinker.MODEL_SPECS.items()} == {
+        "qwen3p8-27b": "tml_qwen3_8", "qwen3p5-9b": "tml_qwen3_5",
+        "nemotron-3-super-120b": "tml_nemotron3", "nemotron-3p5-lightning-30b": "tml_nemotron3_ultra",
+    }
+    for alias in ("nemotron-3-super-120b", "nemotron-3p5-lightning-30b"):
         model = tinker.MODEL_SPECS[alias]
-        assert model.renderer == renderer and model.tokenizer_model == model.base_model
+        assert model.tokenizer_model == model.base_model
         assert model.base_model.startswith("nvidia/") and len(model.tokenizer_revision) == 40
         assert (model.max_seq_len, model.thinking_trace_history_mode) == (65_536, "interleaved")
     with pytest.raises(PipelineError, match="supported aliases"):
@@ -370,11 +372,18 @@ def test_fireworks_rejects_microbatch_options_and_names_their_providers():
         FireworksProvider().settings_from_options(TrainingOptions(microbatch_token_budget=1_024))
 
 
-def test_tinker_shares_the_hugging_face_rendering_implementation():
-    from smithtune.providers.baseten.provider import DEFAULT_MODEL as BASETEN_MODEL
-    from smithtune.rendering import rendering_version
+def test_tinker_records_the_tml_renderers_version_and_rejects_older_preparations():
+    from importlib import metadata
 
-    assert rendering_version(tinker.DEFAULT_MODEL) == rendering_version(replace(BASETEN_MODEL, provider="baseten"))
+    from smithtune.rendering import load_training_renderer, rendering_version
+
+    assert rendering_version(tinker.DEFAULT_MODEL) == (
+        f"smithtune-tml-v1;tml-renderers=={metadata.version('tml-renderers')}"
+    )
+    with pytest.raises(PipelineError, match="implementation differs"):
+        load_training_renderer(replace(tinker.DEFAULT_MODEL, rendering_version="smithtune-hf-trl-v2"))
+    with pytest.raises(PipelineError, match="prepare again"):
+        load_training_renderer(replace(tinker.DEFAULT_MODEL, renderer="hf_assistant"))
 
 
 def test_futures_are_resolved_and_plain_values_pass_through():
