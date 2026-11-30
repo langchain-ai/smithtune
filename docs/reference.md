@@ -49,7 +49,8 @@ Other training models currently reject this flag.
 
 `--reasoning-policy` is separate: it controls whether recorded reasoning is
 included in the source examples. Omitting recorded reasoning does not disable
-the model's thinking mode.
+the model's thinking mode, except on Nemotron: with `omit`, it trains and
+evaluates with thinking off.
 
 ## Splits and dataset versions
 
@@ -119,11 +120,6 @@ fresh pull and review to attach per-call evidence, or an explicit global overrid
 Muse Glimmer requires an explicit system message. It rejects assistant messages
 that combine visible text with tool calls, or make tool calls immediately before
 another assistant message.
-
-Nemotron renders an assistant message without reasoning after its thinking-off
-prompt. With `--reasoning-policy omit` (the default), Nemotron trains and replays
-with thinking off; with `preserve`, targets that have reasoning train with thinking
-on, and replay uses thinking on.
 
 ## Training options and artifacts
 
@@ -288,8 +284,7 @@ throughput or cost.
 | Workflow | Tuning controls |
 | --- | --- |
 | Fireworks dedicated | Increase `--batch-size` gradually, then tune `--pipeline-depth` separately to overlap more submitted training steps. Batches count trajectories, each potentially producing multiple assistant targets. |
-| Baseten Loops | Increase `--microbatch-token-budget` to fit more tokens per forward/backward call; keep it large enough for the longest sequence. `--batch-size` controls the effective batch through gradient accumulation; increasing it alone can just add accumulation work. |
-| Tinker | Same controls as Baseten Loops. |
+| Baseten Loops and Tinker | Increase `--microbatch-token-budget` to fit more tokens per forward/backward call; keep it large enough for the longest sequence. `--batch-size` controls the effective batch through gradient accumulation; increasing it alone can just add accumulation work. |
 
 Use short trials on representative data within authorized spend, each in a new
 run directory. Change one setting at a time, holding data, model, capacity, LoRA
