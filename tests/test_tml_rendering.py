@@ -123,7 +123,8 @@ def test_parser_recovers_recorded_reasoning_content_and_tool_calls(name):
     assert candidate["sampling"]["format_valid"], candidate
     assert candidate["reasoning_content"] == "FIRST_REASON" and candidate["content"] == ""
     call, = candidate["tool_calls"]
-    assert call["id"] == "call_0" and call["function"]["name"] == "lookup"
+    # The parser's tool-call ID is kept, e.g. Kimi's functions.<name>:<index>.
+    assert call["id"] and call["function"]["name"] == "lookup"
     assert json.loads(call["function"]["arguments"]) == json.loads(ARGUMENTS)
     tokens, parser = _completion(renderer, MESSAGES)
     candidate = parse_completion(renderer, parser, tokens, "stop")
@@ -173,3 +174,16 @@ def test_resolved_tinker_models_record_the_tml_identity_without_a_template_hash(
     assert model.template_sha256 == "" and model.rendering_version.startswith("smithtune-tml-v1;tml-renderers==")
     assert isinstance(rendering.load_training_renderer(model), TMLRenderer)
     rendering.validate_reasoning_support(model)
+
+
+@pytest.mark.parametrize("name", sorted(MODEL_SPECS))
+def test_parser_joins_text_around_multiple_tool_calls(name):
+    renderer = _renderer(name)
+    calls = [{"id": f"c{index}", "type": "function", "function": {"name": "lookup", "arguments": '{"city":"Paris"}'}}
+             for index in range(2)]
+    messages = [*MESSAGES[:2], {"role": "assistant", "content": "Checking both.", "reasoning_content": "R",
+                                "tool_calls": calls}]
+    tokens, parser = _completion(renderer, messages)
+    candidate = parse_completion(renderer, parser, tokens, "stop")
+    assert candidate["sampling"]["format_valid"], candidate
+    assert candidate["content"] == "Checking both." and len(candidate["tool_calls"]) == 2

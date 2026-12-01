@@ -206,15 +206,15 @@ def configure_replay_reasoning(renderer: Any, reasoning_policy: str) -> Any:
     return renderer
 
 
-def _call(name: Any, arguments: Any, index: int) -> dict[str, Any]:
-    from smithtune.providers.baseten.sampling_formats import _call as canonical_call
-
-    if not isinstance(name, str):
+def _call(call: dict[str, Any]) -> dict[str, Any]:
+    """Keep the parser's tool call, including its ID; require JSON-object arguments."""
+    function = call.get("function") or {}
+    name, arguments = function.get("name"), function.get("arguments", "{}")
+    if not isinstance(name, str) or not name:
         raise ValueError("invalid tool name")
-    parsed = json.loads(arguments) if isinstance(arguments, str) else arguments
-    if not isinstance(parsed, dict):
+    if not isinstance(arguments, str) or not isinstance(json.loads(arguments), dict):
         raise ValueError("tool-call arguments must be a JSON object")
-    return canonical_call(name, parsed, index)
+    return {"id": call.get("id"), "type": "function", "function": {"name": name, "arguments": arguments}}
 
 
 def parse_completion(renderer: TMLRenderer, parser: Any, tokens: list[int], stop_reason: str) -> dict[str, Any]:
@@ -242,12 +242,14 @@ def parse_completion(renderer: TMLRenderer, parser: Any, tokens: list[int], stop
             raise ValueError("completion did not parse to one assistant message")
         message = messages[0]
         content = message.get("content") or ""
+        if isinstance(content, list):
+            # Text around tool calls arrives as separate text parts.
+            if not all(isinstance(part, dict) and part.get("type") == "text" for part in content):
+                raise ValueError("completion content is not text")
+            content = "".join(part.get("text") or "" for part in content)
         if not isinstance(content, str):
             raise ValueError("completion content is not text")
-        calls = [
-            _call((call.get("function") or {}).get("name"), (call.get("function") or {}).get("arguments", "{}"), index)
-            for index, call in enumerate(message.get("tool_calls") or [])
-        ]
+        calls = [_call(call) for call in message.get("tool_calls") or []]
         if message.get("content") is None and not calls:
             raise ValueError("unclosed reasoning channel")
         candidate.update(content=content.strip(), reasoning_content=(message.get("reasoning_content") or "").strip())
