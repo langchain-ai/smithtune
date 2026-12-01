@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "smithtune"
-version = "0.1.10"
+version = "0.1.11"
 description = "LangSmith Fine-Tuning CLI: fine-tune models using agent trajectories recorded in LangSmith."
 readme = "README.md"
 license = "MIT"
