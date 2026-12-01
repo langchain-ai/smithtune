@@ -54,7 +54,12 @@ supply trainer operations that return a token-mean loss, plus provisioning, an
 optional guard, and cleanup. Loops reports token-mean losses with a `-100` target
 sentinel. Tinker reports `loss:sum` and indexes real target tokens, so its adapter
 keeps zero-weight real tokens and scales each step's weights by the inverse of its
-active target tokens. Run both providers' tests when changing the shared loop.
+active target tokens. Tinker's operations return pending results: the loop submits
+each step's `forward_backward` and `optim_step` requests, and the next step's,
+before reading results, and finishes the current step before validation and
+checkpoints. Tinker's SDK retries transient failures, so smithtune adds no retries
+there; Baseten retries idempotent validation forwards itself. Run both providers'
+tests when changing the shared loop.
 
 `providers/tinker/` trains with the Tinker SDK's `ServiceClient` and samples saved
 `tinker://…/sampler_weights/…` checkpoints through `create_sampling_client`.

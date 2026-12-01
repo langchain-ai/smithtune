@@ -43,7 +43,10 @@ class TrainerOperations(Protocol):
     """One provider's interpretation of the shared trainer operations.
 
     Loss methods return the mean loss over the microbatch's active target
-    tokens, that token count, and the provider's finite metrics.
+    tokens, that token count, and the provider's finite metrics. A provider
+    that queues requests may return pending values for forward_backward,
+    forward, and optim_step; the loop calls result() on them. Requests must
+    run in submission order.
     """
 
     def forward_backward(
@@ -57,6 +60,12 @@ class TrainerOperations(Protocol):
     def save_state(self, name: str) -> str: ...
 
     def save_weights_for_sampler(self, name: str) -> str: ...
+
+
+def resolve(value: Any) -> Any:
+    """Wait for a pending trainer result; finished values pass through."""
+    result = getattr(value, "result", None)
+    return result() if callable(result) else value
 
 
 class NoGuard:
@@ -465,7 +474,9 @@ class SFTLoop:
     # Save sampler weights at every validation, not only for a new best, so any
     # validated checkpoint can be evaluated.
     save_every_sampler: bool = False
-    retry: Callable[[Callable[[], Any]], Any] = field(default=lambda operation: operation())
+    # Retries an idempotent validation forward for providers whose SDK does
+    # not; without one, validation forwards are all submitted before waiting.
+    retry: Callable[[Callable[[], Any]], Any] | None = None
     state_extras: Callable[[], dict[str, Any]] = field(default=dict)
     epochs: list[dict[str, Any]] = field(default_factory=list)
     validations: list[dict[str, Any]] = field(default_factory=list)
@@ -501,40 +512,29 @@ class SFTLoop:
             groups = plan_accumulation_groups(
                 microbatches, effective_batch_size=settings.batch_size, error=self.errors.data,
             )
-            epoch_weighted_loss = 0.0
-            epoch_active_tokens = 0.0
-            optimizer_steps = 0
+            totals = {"loss": 0.0, "active_tokens": 0.0, "optimizer_steps": 0}
+            # Submit each group's forward_backward and optimizer requests before
+            # waiting, and the next group before reading the previous results,
+            # so a queueing trainer never sits idle between requests.
+            previous = None
             for group_index, group in enumerate(groups, start=1):
-                group_active_tokens = sum(batch_active_tokens(microbatch) for microbatch in group)
-                for microbatch in group:
-                    self.guard.check("training step")
-                    loss, active_tokens, metrics = self.trainer.forward_backward(
-                        microbatch, group_active_tokens=group_active_tokens,
-                    )
-                    epoch_weighted_loss += loss * active_tokens
-                    epoch_active_tokens += active_tokens
-                    self.step_losses.append({
-                        "epoch": epoch,
-                        "operation": "forward_backward",
-                        "examples": len(microbatch),
-                        "loss": loss,
-                        "active_tokens": active_tokens,
-                        "metrics": metrics,
-                    })
-                self.guard.check("optimizer step")
-                self.trainer.optim_step(settings.learning_rate)
-                optimizer_steps += 1
-                self.completed_step += 1
+                submitted = self._submit_group(group)
+                if previous is not None:
+                    self._finish_group(previous, epoch, totals)
+                previous = submitted
                 epoch_end = group_index == len(groups)
+                step = self.completed_step + 1
                 interval_due = (
                     settings.validation_every_steps is not None
-                    and self.completed_step % settings.validation_every_steps == 0
+                    and step % settings.validation_every_steps == 0
                 )
                 if not (epoch_end or interval_due):
                     continue
+                self._finish_group(previous, epoch, totals)
+                previous = None
                 validation, post_checkpoint_error = self.validate(epoch, epoch_end=epoch_end)
                 if epoch_end:
-                    if epoch_active_tokens <= 0:
+                    if totals["active_tokens"] <= 0:
                         raise self.errors.runtime("epoch returned no active target tokens")
                     validation_loss = validation["validation_loss"]
                     # Patience counts epochs, independent of interval checks.
@@ -546,9 +546,9 @@ class SFTLoop:
                     self.epochs.append({
                         "epoch": epoch,
                         "step": self.completed_step,
-                        "train_loss": epoch_weighted_loss / epoch_active_tokens,
+                        "train_loss": totals["loss"] / totals["active_tokens"],
                         "validation_loss": validation_loss,
-                        "optimizer_steps": optimizer_steps,
+                        "optimizer_steps": totals["optimizer_steps"],
                         "resumable_state_uri": validation["resumable_state_uri"],
                         "sampler_weights_uri": validation["sampler_weights_uri"],
                         "new_best": validation["new_best"],
@@ -564,15 +564,53 @@ class SFTLoop:
                 self.stopped_early = True
                 break
 
+    def _submit_group(self, group: list[list[Any]]) -> tuple[list[tuple[list[Any], Any]], Any]:
+        group_active_tokens = sum(batch_active_tokens(microbatch) for microbatch in group)
+        pending = []
+        for microbatch in group:
+            self.guard.check("training step")
+            pending.append((microbatch, self.trainer.forward_backward(
+                microbatch, group_active_tokens=group_active_tokens,
+            )))
+        self.guard.check("optimizer step")
+        return pending, self.trainer.optim_step(self.settings.learning_rate)
+
+    def _finish_group(self, submitted: tuple[list[tuple[list[Any], Any]], Any], epoch: int,
+                      totals: dict[str, float]) -> None:
+        pending, optim = submitted
+        for microbatch, value in pending:
+            loss, active_tokens, metrics = resolve(value)
+            totals["loss"] += loss * active_tokens
+            totals["active_tokens"] += active_tokens
+            self.step_losses.append({
+                "epoch": epoch,
+                "operation": "forward_backward",
+                "examples": len(microbatch),
+                "loss": loss,
+                "active_tokens": active_tokens,
+                "metrics": metrics,
+            })
+        resolve(optim)
+        totals["optimizer_steps"] += 1
+        self.completed_step += 1
+
     def validate(self, epoch: int, *, epoch_end: bool) -> tuple[dict[str, Any], BaseException | None]:
         weighted_loss = 0.0
         active_total = 0.0
+        pending = []
         for microbatch in self.splits.validation_batches:
+            if self.retry is None:
+                self.guard.check("validation step")
+                pending.append((microbatch, self.trainer.forward(microbatch)))
+                continue
+
             def validation_forward(microbatch=microbatch):
                 self.guard.check("validation step")
-                return self.trainer.forward(microbatch)
+                return resolve(self.trainer.forward(microbatch))
 
-            loss, active_tokens, metrics = self.retry(validation_forward)
+            pending.append((microbatch, self.retry(validation_forward)))
+        for microbatch, value in pending:
+            loss, active_tokens, metrics = resolve(value)
             weighted_loss += loss * active_tokens
             active_total += active_tokens
             self.step_losses.append({

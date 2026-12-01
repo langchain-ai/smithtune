@@ -137,7 +137,6 @@ def _provider(service: FakeService, **overrides) -> tinker.TinkerProvider:
         "tinker_types": tinker_sdk,
         "render_fn": _rendered,
         "renderer_factory": lambda model: object(),
-        "sleeper": lambda seconds: None,
     }
     arguments.update(overrides)
     return tinker.TinkerProvider(**arguments)
@@ -417,3 +416,47 @@ def test_opting_in_saves_tinker_sampler_weights_for_every_validation(tmp_path):
     plan = json.loads((tmp_path / "run" / "plan.json").read_text())
     assert plan["config"]["sampler_checkpoints"] == "all"
     assert plan["checkpoint"].startswith("resumable state and sampler weights at every validation")
+
+
+def test_tinker_operations_submit_without_waiting_and_do_not_retry():
+    events = []
+
+    class Future:
+        def __init__(self, name, value=None, error=None):
+            self.name, self.value, self.error = name, value, error
+
+        def result(self):
+            events.append(f"read {self.name}")
+            if self.error is not None:
+                raise self.error
+            return self.value
+
+    class Trainer:
+        def forward_backward(self, data, loss_fn):
+            events.append("submit fb")
+            return Future("fb", SimpleNamespace(metrics={"loss:sum": 2.0}))
+
+        def forward(self, data, loss_fn):
+            events.append("submit forward")
+            return Future("forward", error=tinker_sdk.APIConnectionError(request=None))
+
+        def optim_step(self, params):
+            events.append("submit opt")
+            return Future("opt", SimpleNamespace(metrics={}))
+
+    operations = tinker._TinkerOperations(Trainer(), tinker_sdk)
+    microbatch = [tinker_sdk.Datum(
+        model_input=tinker_sdk.ModelInput.from_ints([1, 2]),
+        loss_fn_inputs={"target_tokens": tinker_sdk.TensorData(data=[2, 3], dtype="int64", shape=[2]),
+                        "weights": tinker_sdk.TensorData(data=[1.0, 1.0], dtype="float32", shape=[2])},
+    )]
+    fb = operations.forward_backward(microbatch, group_active_tokens=4.0)
+    opt = operations.optim_step(1e-4)
+    assert events == ["submit fb", "submit opt"]
+    # Weights were scaled by 1 / 4, so the summed loss of 2.0 is a token mean of 4.0.
+    assert fb.result()[:2] == (4.0, 2.0) and opt.result() == {}
+    # The SDK retries transient failures; smithtune surfaces what remains.
+    pending = operations.forward(microbatch)
+    with pytest.raises(tinker_sdk.APIConnectionError):
+        pending.result()
+    assert events.count("submit forward") == 1

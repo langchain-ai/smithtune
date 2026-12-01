@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import signal
-import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -169,28 +168,6 @@ def validate_capability(capability: Any, expected_model: str, required_context: 
         )
 
 
-def _is_transient(failure: BaseException) -> bool:
-    if isinstance(failure, (TimeoutError, ConnectionError)):
-        return True
-    try:
-        import tinker
-    except ImportError:
-        return False
-    return isinstance(failure, (tinker.APIConnectionError, tinker.RateLimitError, tinker.InternalServerError))
-
-
-def retry_transient(operation: Any, *, sleeper: Any = time.sleep, attempts: int = 3) -> Any:
-    """Retry a transient, idempotent Tinker read with bounded backoff."""
-    for attempt in range(attempts):
-        try:
-            return operation()
-        except Exception as exc:
-            if not _is_transient(exc) or attempt + 1 >= attempts:
-                raise
-        sleeper(float(2**attempt))
-    raise AssertionError("unreachable")
-
-
 class TinkerProvider:
     """Train canonical LangSmith trajectories with Tinker."""
 
@@ -204,14 +181,12 @@ class TinkerProvider:
         tinker_types: Any | None = None,
         render_fn: Any | None = None,
         renderer_factory: Any | None = None,
-        sleeper: Any = time.sleep,
     ) -> None:
         self._capability_resolver = capability_resolver or fetch_model_capability
         self._service_factory = service_factory
         self._tinker_types = tinker_types
         self._render_fn = render_fn
         self._renderer_factory = renderer_factory
-        self._sleeper = sleeper
 
     def model_from_options(self, options: ModelOptions) -> ModelSpec:
         return resolve_model_options(options, MODEL_SPECS, provider=self.name)
@@ -460,7 +435,6 @@ class TinkerProvider:
             run_dir=run_dir,
             update_state=update_state,
             errors=ERRORS,
-            retry=lambda operation: retry_transient(operation, sleeper=self._sleeper),
             save_every_sampler=settings.sampler_checkpoints == "all",
         )
         result: dict[str, Any] = {
@@ -588,8 +562,23 @@ class TinkerProvider:
         return result
 
 
+class _Pending:
+    """A submitted Tinker request whose result is read later."""
+
+    def __init__(self, future: Any, finish: Any) -> None:
+        self.future, self.finish = future, finish
+
+    def result(self) -> Any:
+        return self.finish(self.future.result())
+
+
 class _TinkerOperations:
-    """Turn Tinker's summed losses into token means for the shared loop."""
+    """Submit Tinker requests without waiting and turn summed losses into token means.
+
+    Tinker runs a client's requests in order and batches them into clock
+    cycles, so the shared loop submits a step's requests before reading their
+    results. The SDK retries transient failures itself.
+    """
 
     def __init__(self, trainer: Any, tinker_types: Any) -> None:
         self.trainer = trainer
@@ -602,29 +591,33 @@ class _TinkerOperations:
             raise TinkerRuntimeError(f"{operation} returned no finite loss")
         return loss_sum, metrics
 
-    def forward_backward(self, microbatch: list[Any], *, group_active_tokens: float):
+    def forward_backward(self, microbatch: list[Any], *, group_active_tokens: float) -> _Pending:
         active_tokens = _active_tokens(microbatch, operation="forward_backward")
         if not math.isfinite(group_active_tokens) or group_active_tokens <= 0:
             raise TinkerRuntimeError("optimizer step has no active target tokens")
         scale = 1.0 / group_active_tokens
         scaled = [_scaled_datum(datum, scale, self.types) for datum in microbatch]
-        loss_sum, metrics = self._loss_sum(
-            self.trainer.forward_backward(scaled, LOSS_FUNCTION).result(), operation="forward_backward",
-        )
-        # The scaled sum is this microbatch's share of the step's token mean.
-        return loss_sum * group_active_tokens / active_tokens, active_tokens, metrics
 
-    def forward(self, microbatch: list[Any]):
+        def finish(output: Any):
+            loss_sum, metrics = self._loss_sum(output, operation="forward_backward")
+            # The scaled sum is this microbatch's share of the step's token mean.
+            return loss_sum * group_active_tokens / active_tokens, active_tokens, metrics
+
+        return _Pending(self.trainer.forward_backward(scaled, LOSS_FUNCTION), finish)
+
+    def forward(self, microbatch: list[Any]) -> _Pending:
         active_tokens = _active_tokens(microbatch, operation="validation forward")
-        loss_sum, metrics = self._loss_sum(
-            self.trainer.forward(microbatch, LOSS_FUNCTION).result(), operation="validation forward",
-        )
-        return loss_sum / active_tokens, active_tokens, metrics
 
-    def optim_step(self, learning_rate: float) -> dict[str, float]:
-        return lora_sft.finite_metrics(
-            self.trainer.optim_step(self.types.AdamParams(learning_rate=learning_rate)).result(),
-            operation="optimizer step", error=TinkerRuntimeError,
+        def finish(output: Any):
+            loss_sum, metrics = self._loss_sum(output, operation="validation forward")
+            return loss_sum / active_tokens, active_tokens, metrics
+
+        return _Pending(self.trainer.forward(microbatch, LOSS_FUNCTION), finish)
+
+    def optim_step(self, learning_rate: float) -> _Pending:
+        return _Pending(
+            self.trainer.optim_step(self.types.AdamParams(learning_rate=learning_rate)),
+            lambda output: lora_sft.finite_metrics(output, operation="optimizer step", error=TinkerRuntimeError),
         )
 
     def save_state(self, name: str) -> str:
