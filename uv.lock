@@ -2600,7 +2600,7 @@ wheels = [
 
 [[package]]
 name = "smithtune"
-version = "0.1.10"
+version = "0.1.11"
 source = { editable = "." }
 dependencies = [
     { name = "baseten-loops" },
