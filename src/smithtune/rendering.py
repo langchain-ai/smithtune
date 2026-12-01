@@ -10,6 +10,11 @@ from typing import Any
 from smithtune.providers.base import ModelSpec, PipelineError
 
 
+# Providers whose renderers return token IDs and binary loss weights directly:
+# Baseten renders official Hugging Face templates, Tinker uses tml-renderers.
+TOKEN_RENDERED_PROVIDERS = frozenset({"baseten", "tinker"})
+
+
 SFT_TARGET_POLICY = "last_assistant_message"
 
 
@@ -18,6 +23,10 @@ DEFAULT_REPLAY_MAX_TOKENS = 4_096
 
 def rendering_version(model: ModelSpec) -> str:
     """Identify the installed formatting implementation, not just its alias."""
+    if model.provider == "tinker":
+        from smithtune.tml_rendering import tml_rendering_version
+
+        return tml_rendering_version()
     try:
         transformers_version = metadata.version("transformers")
         if model.provider == "baseten":
@@ -42,6 +51,10 @@ def load_training_renderer(model: ModelSpec) -> Any:
     renderer_name = resolved_renderer_name(model)
     if model.rendering_version and model.rendering_version != rendering_version(model):
         raise PipelineError("rendering implementation differs from preparation; restore dependencies or prepare again")
+    if model.provider == "tinker":
+        from smithtune.tml_rendering import TMLRenderer
+
+        return TMLRenderer(model)
     if model.provider == "baseten":
         from smithtune.hf_rendering import HFRenderer, load_tokenizer
         from smithtune.native_rendering import NATIVE_MODELS, NativePrefixRenderer
@@ -112,6 +125,10 @@ def resolve_rendering_model(model: ModelSpec) -> ModelSpec:
             raise PipelineError("Hugging Face returned no immutable tokenizer revision")
         model = replace(model, tokenizer_revision=revision)
     renderer = load_training_renderer(model)
+    if model.provider == "tinker":
+        # tml-renderers formats in code and bundles its tokenizers; the
+        # package version in rendering_version identifies both.
+        return replace(model, template_sha256="", rendering_version=rendering_version(model))
     return replace(
         model,
         template_sha256=_tokenizer_template_hash(
@@ -132,7 +149,7 @@ def render_row_tokens(
     _validate_renderer_messages(row["messages"], model)
     result = []
     for target in training_targets(row):
-        if model.provider == "baseten":
+        if model.provider in TOKEN_RENDERED_PROVIDERS:
             datums = renderer.render(target["messages"], tools=target["tools"], final_target=True)
         else:
             datums = render_fireworks_target(target, renderer, include_loss_mask=include_loss_mask, reduction=reduction)
@@ -164,6 +181,7 @@ def validate_reasoning_support(model: ModelSpec) -> None:
     if resolved_renderer_name(model) not in {
         "qwen3_8_preserved", "kimi_k3", "hf_assistant", "deepseek_v4", "muse_glimmer",
         "hf_prefix_kimi_k3", "hf_prefix_qwen3_5", "hf_prefix_glm53_flash",
+        "tml_qwen3_8", "tml_qwen3_5", "tml_nemotron3", "tml_nemotron3_ultra",
         "glm53_flash_preserve_thinking",
     }:
         raise PipelineError(
@@ -174,6 +192,11 @@ def validate_reasoning_support(model: ModelSpec) -> None:
 
 def resolved_renderer_name(model: ModelSpec) -> str:
     """Validate an explicit thinking-history mode against the renderer registry."""
+    if model.provider == "tinker":
+        from smithtune.tml_rendering import validate_tml_model
+
+        validate_tml_model(model)
+        return model.renderer
     if model.provider == "baseten":
         from smithtune.hf_rendering import validate_hf_model
         from smithtune.native_rendering import NATIVE_MODELS, validate_native_model
@@ -289,6 +312,7 @@ def validate_replay_context(
     max_output_tokens: int = DEFAULT_REPLAY_MAX_TOKENS,
     *,
     max_seq_len: int | None = None,
+    reasoning_policy: str = "omit",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Reject complete replay cases that cannot fit the model context."""
     if max_output_tokens < 1:
@@ -297,6 +321,10 @@ def validate_replay_context(
         raise PipelineError("serving context must be a positive integer")
     context_limit = min(model.max_seq_len, max_seq_len) if max_seq_len is not None else model.max_seq_len
     renderer = load_training_renderer(model)
+    if model.provider == "tinker":
+        from smithtune.tml_rendering import configure_replay_reasoning
+
+        configure_replay_reasoning(renderer, reasoning_policy)
     has_tools = any(case.get("tools") for case in cases)
     if has_tools and not model.requires_tool_declarations:
         raise PipelineError(
@@ -311,7 +339,7 @@ def validate_replay_context(
     rejected: list[dict[str, Any]] = []
     for case in cases:
         _validate_renderer_messages(case["messages"], model)
-        if model.provider == "baseten":
+        if model.provider in TOKEN_RENDERED_PROVIDERS:
             prompt_tokens = len(renderer.prompt_tokens(case["messages"], tools=case.get("tools")))
         else:
             prompt_tokens = len(replay_prompt(case["messages"], case.get("tools"), model, renderer).to_ints())

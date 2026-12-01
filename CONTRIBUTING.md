@@ -47,6 +47,33 @@ SDK client does not release capacity: deactivate each owned sampler explicitly.
 Requests send no scope, so Baseten chooses placement, which can be serverless.
 A serverless sampler has no model or deployment ID, so its receipt and cleanup
 use the sampler ID. Test serverless and dedicated samplers when changing either adapter.
+`providers/lora_sft.py` holds the client-driven LoRA loop shared by Baseten Loops
+and Tinker: microbatch packing, gradient accumulation, forward-only validation,
+best-checkpoint pairing, and optional sampler saves at every validation. Providers
+supply trainer operations that return a token-mean loss, plus provisioning, an
+optional guard, and cleanup. Loops reports token-mean losses with a `-100` target
+sentinel. Tinker reports `loss:sum` and indexes real target tokens, so its adapter
+keeps zero-weight real tokens and scales each step's weights by the inverse of its
+active target tokens. Tinker's operations return pending results: the loop submits
+each step's `forward_backward` and `optim_step` requests, and the next step's,
+before reading results, and finishes the current step before validation and
+checkpoints. Tinker's SDK retries transient failures, so smithtune adds no retries
+there; Baseten retries idempotent validation forwards itself. Run both providers'
+tests when changing the shared loop.
+
+`providers/tinker/` trains with the Tinker SDK's `ServiceClient` and samples saved
+`tinker://…/sampler_weights/…` checkpoints through `create_sampling_client`.
+Tinker serves samplers from its shared fleet, so replay owns no capacity; the
+adapter only closes its session. Tinker renders, sets stop tokens, and parses
+completions with tml-renderers (`tml_rendering.py`), using the renderer Tinker
+recommends for each model. Smithtune still sets the loss weights: each assistant
+target is rendered against its own completion prompt, and only that target is
+weighted. Nemotron's thinking switch applies per agent turn: a target trains
+with thinking on when any assistant message since the last user message has
+reasoning, and replay follows the prepared reasoning policy.
+Credentials go only to the standard Tinker API. No test contacts Tinker; a paid
+smoke test is still needed after changing either adapter.
+
 `providers/baseten/sampling_formats.py` parses the pinned official model formats without a
 Fireworks renderer dependency. Test native-tokenizer roundtrips, malformed tool
 calls, best-checkpoint identity, cleanup failures, and cached-generation resume
@@ -144,6 +171,12 @@ only identical token prefixes. The training boundary requests each final assista
 target separately, with history loss masked out. Keep its implementation version in the prepared
 identity when changing formatting or masks. Test model-specific stop tokens,
 empty reasoning, history changes, and Unicode against the pinned real tokenizers.
+
+Tinker uses `tml-renderers`, pinned exactly. Its formats and tokenizers ship in
+the package, so its tests need no Hub access, and the prepared-data identity
+records its version: upgrading it requires preparing Tinker data again. Before
+upgrading, compare rendered targets and parsed completions on real trajectories
+and check that each target still extends its completion prompt.
 
 CI also downloads the exact tokenizer revisions for each supported provider/model
 configuration and checks tools, reasoning, and loss masks without provisioning
