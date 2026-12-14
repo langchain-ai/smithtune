@@ -82,13 +82,13 @@ MINISTRAL_DECODER = DecoderProfile("mistral3", ".language_model.layers.", False,
 
 
 def _small(name: str, repository: str, revision: str, renderer: str, decoder: DecoderProfile,
-           context: int) -> TrainingRecipe:
+           context: int, *, gpu_tested: bool = False) -> TrainingRecipe:
     model = ModelSpec(
         name=name, provider="sagemaker", base_model=repository, tokenizer_model=repository,
         tokenizer_revision=revision, renderer=renderer, requires_tool_declarations=True,
         max_seq_len=context, trainer_max_seq_len=context,
     )
-    return TrainingRecipe(model, revision, HF_PEFT, decoder, allow_cpu=True)
+    return TrainingRecipe(model, revision, HF_PEFT, decoder, allow_cpu=True, gpu_tested=gpu_tested)
 
 
 _NINE = BASETEN_MODELS["qwen3p5-9b"]
@@ -105,7 +105,7 @@ RECIPES = MappingProxyType({
     ),
     "llama3p2-1b-instruct": _small(
         "llama3p2-1b-instruct", "unsloth/Llama-3.2-1B-Instruct",
-        "5a8abab4a5d6f164389b1079fb721cfab8d7126c", "hf_llama32", LLAMA_DECODER, 131_072,
+        "5a8abab4a5d6f164389b1079fb721cfab8d7126c", "hf_llama32", LLAMA_DECODER, 131_072, gpu_tested=True,
     ),
     "llama3p2-3b-instruct": _small(
         "llama3p2-3b-instruct", "unsloth/Llama-3.2-3B-Instruct",
@@ -113,7 +113,7 @@ RECIPES = MappingProxyType({
     ),
     "ministral3-3b-instruct": _small(
         "ministral3-3b-instruct", "mistralai/Ministral-3-3B-Instruct-2512-BF16",
-        "ef287ce8b4b5f858eaf679e9d6402265beb8624f", "hf_ministral3", MINISTRAL_DECODER, 262_144,
+        "ef287ce8b4b5f858eaf679e9d6402265beb8624f", "hf_ministral3", MINISTRAL_DECODER, 262_144, gpu_tested=True,
     ),
     _NINE.name: TrainingRecipe(_NINE, _NINE.tokenizer_revision, HF_PEFT, QWEN_DECODER, gpu_tested=True),
     _LARGE.name: TrainingRecipe(_LARGE, _LARGE.tokenizer_revision, HF_PEFT, QWEN_DECODER, bf16_weight_gib=50.95),

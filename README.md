@@ -8,7 +8,9 @@ account and compares base and tuned answers in LangSmith without an endpoint.
 It selects the training engine from the model. Start with Qwen3.5-9B for
 single-GPU LoRA. [Smaller experimental profiles](docs/aws-training.md#smaller-models-on-cpu-or-gpu)
 include LiquidAI LFM2.5, Llama 3.2 Instruct and Ministral 3 Instruct for short
-CPU or single-GPU jobs. These profiles and Qwen3.8-27B still need live AWS validation.
+CPU or single-GPU jobs. Llama 3.2 1B and Ministral 3 3B completed short synthetic
+SageMaker training and replay runs. LiquidAI, Llama 3.2 3B and Qwen3.8-27B still
+need live AWS validation.
 
 smithtune is an early beta project; commands and saved-directory formats may change
 between releases. If you run into issues, please report them in the

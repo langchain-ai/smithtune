@@ -2,7 +2,8 @@
 
 This prototype adds customer-account SageMaker Training Jobs to SmithTune. It
 trains **text and tool trajectories with LoRA on one GPU or selected CPU profiles**. Qwen3.5-9B has
-completed synthetic AWS runs. Qwen3.8-27B has offline tests only. Production
+completed synthetic AWS runs, as have Llama 3.2 1B and Ministral 3 3B.
+The Qwen3.8-27B pilot timed out waiting for GPU capacity before training. Production
 training and 128K contexts still need validation. The model registry's context ceiling is not a tested GPU memory
 guarantee.
 
@@ -37,10 +38,12 @@ jobs also resumed saved answers. Capacity remains unpredictable despite these
 successful allocations. The CPU regression also verified tool-aware saved-answer
 lookup through collection, judging and LangSmith publication.
 
-Not validated: 32K/128K contexts, representative production quality, hosted
-endpoints, cross-job training resume, Spot recovery, distributed training and
-other production models. `deploy` rejects this provider; use `smithtune aws`
-for the experimental endpoint lifecycle. Dated run notes stay outside the repo.
+A temporary Qwen3.5-9B endpoint on `ml.g7.2xlarge` served one tool request
+with both base and tuned variants and was deleted successfully. Use
+`smithtune aws` for the [experimental endpoint lifecycle](#collect-host-and-remove-an-endpoint).
+Production quality, sustained serving load, long-context training, cross-job
+training resume, Spot recovery and distributed training still need validation.
+Dated run notes stay outside the repo.
 
 ## Validation workers
 
@@ -245,10 +248,26 @@ export, reloaded the adapter and generated paired responses on two held-out
 tool prompts. All three adapters reproduced both tool names and arguments.
 The Llama base used `function` in place of `name`, and the LiquidAI 1.2B base
 appended prose after the calls. Both failed their native format checks.
-Both 3B profiles passed preparation with their pinned tokenizers and worker
-tests with reduced, randomly initialized models. Full 3B weights remain
-untested. These checks establish pipeline behavior only. Live SageMaker
-execution, long inputs and representative task quality still need validation.
+Llama 3.2 3B passed preparation with its pinned tokenizer and worker tests
+with a reduced, randomly initialized model. Its full weights remain untested.
+
+**SageMaker GPU checks.** The following profiles trained on the same 24
+synthetic conversations for one epoch with five optimizer updates. Each job
+exported its adapter, reloaded it and generated ten answers across five
+held-out actions from two conversations. The CLI verified both exports.
+
+| Model | Instance | Peak allocated GPU memory | Validation loss (base → tuned) |
+| --- | --- | ---: | ---: |
+| Llama 3.2 1B Instruct | `ml.g6e.4xlarge` | 2.87 GiB | 0.851 → 0.347 |
+| Ministral 3 3B Instruct | `ml.g6.4xlarge` | 7.71 GiB | 0.341 → 0.019 |
+
+Both tuned variants matched the expected tool and arguments on both calls.
+Ministral reproduced all three text references. Llama reported both counts
+correctly but answered one stock sufficiency question incorrectly. These
+small checks establish pipeline behavior. They do not establish general
+quality or memory requirements at longer contexts. Both adapters passed
+local HTTP checks and offline deployment planning. Neither has been tested
+on a hosted endpoint.
 
 ### Pipeline tests on CPU instances
 
@@ -350,6 +369,10 @@ runtime estimate (about $0.63 for ten minutes with these choices). Billing uses
 the actual selected instance. The worker still uses only one GPU and one
 instance, so select hardware that can independently hold the workload. Quotas,
 permissions and compatible hardware are still required for the alternatives.
+Concurrent jobs with overlapping preferences can hit a per-type quota even
+while the first job is pending. Check the saved receipt and AWS job status
+before retrying. Once you confirm the submission failed, use a fresh run
+directory and ID with disjoint instance choices or wait for the first job to finish.
 
 `max_pending_seconds` is required for preferences and optional for a fixed type.
 AWS's minimum is **1,800 seconds / 30 minutes** and its maximum 28 days
@@ -596,8 +619,9 @@ Create `aws-endpoint.json` with a real image digest and **current hosting rate**
 }
 ```
 
-The rate is illustrative, not fetched pricing. L4 passed the earlier short
-reload job; endpoint generation and real 4K workloads remain unvalidated. The updated image understands
+The rate is illustrative. Check current pricing before deployment. L4 passed
+a short reload job. The Qwen endpoint check used one short prompt on G7.
+Real 4K workloads remain unvalidated. The updated image understands
 SageMaker's `train` and `serve` entrypoints; old training-only images cannot serve.
 Hosting loads the pinned base model plus the exported adapter. The image currently
 needs outbound Hugging Face access, even with VPC settings. This is not yet a fully

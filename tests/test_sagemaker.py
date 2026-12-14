@@ -701,6 +701,17 @@ def test_status_reports_the_warm_pool_and_stop_releases_it_after_the_job_ends(tm
         provider.status(run)
 
 
+@pytest.mark.parametrize("name,tested", [
+    ("llama3p2-1b-instruct", True), ("llama3p2-3b-instruct", False),
+    ("ministral3-3b-instruct", True), ("lfm2p5-350m", False),
+])
+def test_gpu_test_warning_is_specific_to_the_checkpoint(tmp_path, name, tested):
+    prepared(tmp_path, name)
+    provider = aws.SageMakerProvider(session_factory=lambda _: pytest.fail("planning contacted AWS"))
+    plan = provider.plan(tmp_path, "pilot", aws.SageMakerSFTSettings(aws=config()))
+    assert any("full-size GPU training and replay are unverified" in note for note in plan["warnings"]) == (not tested)
+
+
 def test_qwen38_plan_resolves_pinned_recipe_and_validates_every_instance(tmp_path):
     from smithtune.training.engines import HF_PEFT
 
