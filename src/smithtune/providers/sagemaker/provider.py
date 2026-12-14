@@ -147,7 +147,7 @@ class SageMakerProvider:
         rejected = [name for name in (
             "lora_alpha", "pipeline_depth", "training_mode", "training_shape", "provisioning_timeout",
             "microbatch_token_budget", "max_spend_usd", "hourly_rate_usd", "replicas",
-            "spend_reserve_fraction", "max_dropped_training_rows",
+            "spend_reserve_fraction", "max_dropped_training_rows", "sampler_checkpoints",
         ) if getattr(options, name) is not None]
         if rejected:
             raise PipelineError("SageMaker does not accept these provider-specific options: " + ", ".join(rejected))

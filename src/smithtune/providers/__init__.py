@@ -9,6 +9,7 @@ PROVIDERS = {
     "fireworks": ("smithtune.providers.fireworks.provider", "FireworksProvider"),
     "baseten": ("smithtune.providers.baseten.provider", "BasetenProvider"),
     "sagemaker": ("smithtune.providers.sagemaker.provider", "SageMakerProvider"),
+    "tinker": ("smithtune.providers.tinker.provider", "TinkerProvider"),
 }
 
 

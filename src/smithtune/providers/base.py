@@ -149,6 +149,7 @@ class TrainingOptions(CommonSFTSettings):
     aws_max_cases: int | None = None
     aws_lora_targets: str | None = None
     aws_rendering: str | None = None
+    sampler_checkpoints: str | None = None
 
 
 class TrainingProvider(Protocol):
