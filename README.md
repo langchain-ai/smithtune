@@ -6,9 +6,9 @@ in LangSmith, then optionally deploy an endpoint for your application.
 An experimental [SageMaker provider](docs/aws-training.md) trains in your own AWS
 account and compares base and tuned answers in LangSmith without an endpoint.
 It selects the training engine from the model. Start with Qwen3.5-9B for
-single-GPU LoRA. [LiquidAI LFM2.5](docs/aws-training.md#smaller-models-on-cpu-or-gpu)
-adds experimental 350M and 1.2B options for short CPU or single-GPU jobs.
-Qwen3.8-27B and the LiquidAI profiles still need live AWS validation.
+single-GPU LoRA. [Smaller experimental profiles](docs/aws-training.md#smaller-models-on-cpu-or-gpu)
+include LiquidAI LFM2.5, Llama 3.2 Instruct and Ministral 3 Instruct for short
+CPU or single-GPU jobs. These profiles and Qwen3.8-27B still need live AWS validation.
 
 smithtune is an early beta project; commands and saved-directory formats may change
 between releases. If you run into issues, please report them in the

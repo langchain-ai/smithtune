@@ -73,22 +73,48 @@ LFM_DECODER = DecoderProfile(
 )
 
 
-def _liquid(name: str, repository: str, revision: str) -> TrainingRecipe:
+_DENSE_TARGETS = MappingProxyType({
+    "attention": ("q_proj", "k_proj", "v_proj", "o_proj"),
+    "all-linear": ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"),
+})
+LLAMA_DECODER = DecoderProfile("llama", "model.layers.", True, _DENSE_TARGETS)
+MINISTRAL_DECODER = DecoderProfile("mistral3", ".language_model.layers.", False, _DENSE_TARGETS)
+
+
+def _small(name: str, repository: str, revision: str, renderer: str, decoder: DecoderProfile,
+           context: int) -> TrainingRecipe:
     model = ModelSpec(
         name=name, provider="sagemaker", base_model=repository, tokenizer_model=repository,
-        tokenizer_revision=revision, renderer="hf_lfm2", requires_tool_declarations=True,
-        max_seq_len=128_000, trainer_max_seq_len=128_000,
+        tokenizer_revision=revision, renderer=renderer, requires_tool_declarations=True,
+        max_seq_len=context, trainer_max_seq_len=context,
     )
-    return TrainingRecipe(model, revision, HF_PEFT, LFM_DECODER, allow_cpu=True)
+    return TrainingRecipe(model, revision, HF_PEFT, decoder, allow_cpu=True)
 
 
 _NINE = BASETEN_MODELS["qwen3p5-9b"]
 _LARGE = BASETEN_MODELS["qwen3p8-27b"]
 _SMALL = replace(_NINE, name="qwen3p5-0p8b-test", base_model="Qwen/Qwen3.5-0.8B")
 RECIPES = MappingProxyType({
-    "lfm2p5-350m": _liquid("lfm2p5-350m", "LiquidAI/LFM2.5-350M", "9921cd4d82c0e3986887aa4b376f9446729ef8a3"),
-    "lfm2p5-1p2b-instruct": _liquid("lfm2p5-1p2b-instruct", "LiquidAI/LFM2.5-1.2B-Instruct",
-                                    "b9d816ab510f9a28dca37cb182e9da8b0226e13c"),
+    "lfm2p5-350m": _small(
+        "lfm2p5-350m", "LiquidAI/LFM2.5-350M",
+        "9921cd4d82c0e3986887aa4b376f9446729ef8a3", "hf_lfm2", LFM_DECODER, 128_000,
+    ),
+    "lfm2p5-1p2b-instruct": _small(
+        "lfm2p5-1p2b-instruct", "LiquidAI/LFM2.5-1.2B-Instruct",
+        "b9d816ab510f9a28dca37cb182e9da8b0226e13c", "hf_lfm2", LFM_DECODER, 128_000,
+    ),
+    "llama3p2-1b-instruct": _small(
+        "llama3p2-1b-instruct", "unsloth/Llama-3.2-1B-Instruct",
+        "5a8abab4a5d6f164389b1079fb721cfab8d7126c", "hf_llama32", LLAMA_DECODER, 131_072,
+    ),
+    "llama3p2-3b-instruct": _small(
+        "llama3p2-3b-instruct", "unsloth/Llama-3.2-3B-Instruct",
+        "006f5dcd1393c3add266de40994ba96225e9689d", "hf_llama32", LLAMA_DECODER, 131_072,
+    ),
+    "ministral3-3b-instruct": _small(
+        "ministral3-3b-instruct", "mistralai/Ministral-3-3B-Instruct-2512-BF16",
+        "ef287ce8b4b5f858eaf679e9d6402265beb8624f", "hf_ministral3", MINISTRAL_DECODER, 262_144,
+    ),
     _NINE.name: TrainingRecipe(_NINE, _NINE.tokenizer_revision, HF_PEFT, QWEN_DECODER, gpu_tested=True),
     _LARGE.name: TrainingRecipe(_LARGE, _LARGE.tokenizer_revision, HF_PEFT, QWEN_DECODER, bf16_weight_gib=50.95),
     # The pipeline test shares the 9B tokenizer, but loads different weights.

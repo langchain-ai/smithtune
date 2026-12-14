@@ -237,16 +237,15 @@ def generate_predictions(model, renderer, spec, cases, settings: EvaluationSetti
     output token IDs (record version 3); parsing happens after collection. Without
     them it renders and parses here, as version-1 bundles expect.
     """
-    from smithtune.providers.baseten.sampling_formats import parse_completion, stop_sequences
+    from smithtune.providers.baseten.sampling_formats import parse_completion
     from smithtune.training.inference import generate_tokens
 
     generate = generate or generate_tokens
     parse = parse or parse_completion
     settings.validate()
     if requests is None:
-        stop_ids = renderer.tokenizer.encode(stop_sequences(renderer, spec)[0], add_special_tokens=False)
-        if len(stop_ids) != 1:
-            raise PipelineError("in-job generation requires one native stop token")
+        stop_ids = stop_token_ids(renderer, spec)
+        native_stops = stop_ids[0] if len(stop_ids) == 1 else stop_ids
     done = validate_predictions(load_predictions(output_path), cases, settings, legacy_cases=legacy_cases)
     # Repair a torn tail only after the complete records passed identity checks.
     load_predictions(output_path, repair=True)
@@ -264,7 +263,7 @@ def generate_predictions(model, renderer, spec, cases, settings: EvaluationSetti
                 return evaluation_status(len(done), total, reason="time_budget_exhausted")
             tools = case.get("tools") or []
             if requests is None:
-                tokens, stops, answer = renderer.prompt_tokens(case["messages"], tools=tools), stop_ids[0], "candidate"
+                tokens, stops, answer = renderer.prompt_tokens(case["messages"], tools=tools), native_stops, "candidate"
             else:
                 tokens, stops, answer = requests[case["id"]]["prompt_ids"], requests[case["id"]]["stop_token_ids"], "output_ids"
             record = {"schema_version": 2 if requests is None else 3, "case_id": case["id"], "variant": variant,

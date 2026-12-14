@@ -102,8 +102,11 @@ source trajectory exactly; otherwise it rejects those examples.
 For `--provider sagemaker`, use the AWS guide shipped with the checkout
 (`docs/aws-training.md`). Use a separate preparation directory and explicit
 `--max-seq-len`. Start with `qwen3p5-9b`. Treat `qwen3p8-27b` as an unverified
-GPU pilot. For smaller CPU or single-GPU jobs, choose `lfm2p5-350m` or
-`lfm2p5-1p2b-instruct`. Verify the image includes the selected model. Check
+GPU pilot. Smaller CPU or single-GPU options include `lfm2p5-350m`,
+`lfm2p5-1p2b-instruct`, `llama3p2-1b-instruct`, `llama3p2-3b-instruct` and
+`ministral3-3b-instruct`. The Llama templates require a single call without
+accompanying text per tool-calling turn. Use Ministral for parallel calls.
+Verify the image includes the selected model. Check
 the AWS account, execution role, S3 prefix and image digest.
 Use `--aws-config` on plan and train. The model selects the engine automatically.
 Review the instance choices, queue and runtime limits, cost and replay size

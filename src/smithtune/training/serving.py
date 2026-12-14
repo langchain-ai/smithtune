@@ -14,9 +14,10 @@ from pathlib import Path
 import threading
 
 from smithtune.providers.base import PipelineError
-from smithtune.providers.baseten.sampling_formats import parse_completion, stop_sequences
+from smithtune.providers.baseten.sampling_formats import parse_completion
 from smithtune.rendering import load_training_renderer
 from smithtune.training.contracts import verify_artifact
+from smithtune.training.evaluation import stop_token_ids
 from smithtune.training.inference import generate_tokens, verify_loaded_adapter
 from smithtune.training.hf_sft import load_base_model, report_stage
 
@@ -30,10 +31,7 @@ class InferenceEngine:
         self.model, self.renderer, self.spec = model, renderer, spec
         self.source_run_id, self.device = source_run_id, device
         self.max_context_tokens, self.max_new_tokens = max_context_tokens, max_new_tokens
-        stops = renderer.tokenizer.encode(stop_sequences(renderer, spec)[0], add_special_tokens=False)
-        if len(stops) != 1:
-            raise PipelineError("the initial serving worker requires one native stop token")
-        self.eos_token_id = stops[0]
+        self.eos_token_id = stop_token_ids(renderer, spec)
 
     @classmethod
     def load(cls, directory, *, device="cuda:0", max_context_tokens, max_new_tokens=256):

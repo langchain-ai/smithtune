@@ -189,7 +189,7 @@ class SageMakerProvider:
         manifest, rows = load_prepared(data_dir)
         recipe = resolve_recipe(manifest["model"]["name"], engine=settings.engine)
         if settings.device == "cpu" and not recipe.allow_cpu:
-            raise PipelineError("CPU instance types are allowed only for LiquidAI LFM2.5 and qwen3p5-0p8b-test; choose a GPU for this model")
+            raise PipelineError(f"{recipe.model.name} requires a GPU; choose a GPU instance type")
         if settings.device not in recipe.engine.devices or settings.aws.instance_count > recipe.engine.max_instances:
             raise PipelineError(f"unsupported device or instance count for {recipe.engine.name}")
         for instance in settings.aws.instance_rates():

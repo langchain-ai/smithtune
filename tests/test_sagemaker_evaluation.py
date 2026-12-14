@@ -33,14 +33,14 @@ ARCHIVE_KEY = ("smithtune-test", "jobs/sft-test/output/sft-test/output/model.tar
 CHECKPOINT_PREFIX = "jobs/sft-test/checkpoints/evaluation/"
 
 
-def fake_renderer():
+def fake_renderer(eos="<|im_end|>"):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from transformers import PreTrainedTokenizerFast
 
     tokenizer = PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordLevel(
-        {"<unk>": 0, "hello": 1, "<|im_end|>": 2, **{f"token{i}": i for i in range(3, 32)}}, unk_token="<unk>")),
-        unk_token="<unk>", eos_token="<|im_end|>", pad_token="<|im_end|>")
+        {"<unk>": 0, "hello": 1, eos: 2, **{f"token{i}": i for i in range(3, 32)}}, unk_token="<unk>")),
+        unk_token="<unk>", eos_token=eos, pad_token=eos)
     return SimpleNamespace(
         tokenizer=tokenizer, prompt_tokens=lambda messages, tools=None: [1, 3, 4][:max(1, len(messages))],
         render=lambda messages, tools=None, final_target=False: [SimpleNamespace(token_ids=[1, 3, 4, 2], token_weights=[0, 1, 0, 1])],

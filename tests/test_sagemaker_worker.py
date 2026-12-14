@@ -427,3 +427,45 @@ def test_qwen38_pinned_decoder_without_allocating_weights():
             assert len(modules) == count
         adapted = configure_lora(model, 8, decoder=recipe.decoder)
         assert sum(p.numel() for p in adapted.parameters() if p.requires_grad) == 5_242_880
+
+
+@pytest.mark.parametrize("name", [
+    "lfm2p5-350m", "lfm2p5-1p2b-instruct", "llama3p2-1b-instruct", "llama3p2-3b-instruct", "ministral3-3b-instruct",
+])
+def test_small_cpu_job_reload_and_replay(tmp_path, name, monkeypatch):
+    from transformers import AutoModelForCausalLM, AutoModelForImageTextToText
+    from smithtune import rendering
+    from smithtune.providers import sagemaker
+    from smithtune.training import hf_sft
+    from smithtune.training.contracts import verify_artifact
+    from tests.test_sagemaker import prepared, config, FakeAWS
+    from tests.test_sagemaker_evaluation import REPLAY, fake_renderer
+
+    from tests.test_sagemaker_instruct import tiny_model
+    from tests.test_sagemaker_lfm import tiny_lfm
+    from smithtune.training.engines import resolve_recipe
+    from smithtune.providers.baseten.sampling_formats import stop_sequences
+
+    spec = prepared(tmp_path, name)
+    renderer = fake_renderer(stop_sequences(None, spec)[0])
+    monkeypatch.setattr(rendering, "load_training_renderer", lambda _: renderer)
+    monkeypatch.setattr(hf_sft, "load_training_renderer", lambda _: renderer)
+    calls = []
+
+    def load(repo, **kwargs):
+        calls.append((repo, kwargs["revision"]))
+        model = tiny_lfm() if name.startswith("lfm") else tiny_model(name)
+        model.config._name_or_path = model.name_or_path = repo
+        return model
+
+    loader = AutoModelForCausalLM if resolve_recipe(name).decoder.causal_lm else AutoModelForImageTextToText
+    monkeypatch.setattr(loader, "from_pretrained", load)
+    provider = sagemaker.SageMakerProvider(session_factory=lambda _: FakeAWS())
+    settings = sagemaker.SageMakerSFTSettings(aws=config(instance_type="ml.m5.2xlarge"), device="cpu",
+                                               max_epochs=1, batch_size=1)
+    provider.train(tmp_path, tmp_path / "run", "cpu-instruct", settings, replay=REPLAY, confirm=True)
+    hf_sft.run(tmp_path / "run/input", tmp_path / "model", tmp_path / "checkpoints")
+    result, exported = verify_artifact(tmp_path / "model")
+    assert exported == spec
+    assert calls == [(spec.base_model, spec.tokenizer_revision)] * 2
+    assert result["evaluation"] == {"status": "complete", "completed": 4, "total": 4}

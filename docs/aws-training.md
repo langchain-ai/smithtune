@@ -153,7 +153,7 @@ Create a local `aws-job.json` with real customer resource references:
 
 The planner uses the prepared model to select a recipe. The default
 `--aws-engine auto` and explicit `--aws-engine hf-peft` currently resolve to
-the same single-GPU worker. `--aws-trainer trl` selects its default training
+the same single-instance worker. `--aws-trainer trl` selects its default training
 loop. `--aws-trainer torch` selects the reference loop. Repeat any overrides
 on both `plan` and `train`. The plan, staged bundle and export record the
 resolved engine and contract version. Use an image built from this revision
@@ -183,7 +183,7 @@ trying longer contexts. No endpoint is required.
 
 ### Smaller models on CPU or GPU
 
-The two pinned LiquidAI checkpoints use the same token bundle, loss, adapter
+These pinned checkpoints use the same token bundle, loss, adapter
 export and replay workflow. Build a fresh image including these profiles before
 submitting. An older Qwen-only image cannot load them.
 
@@ -191,6 +191,14 @@ submitting. An older Qwen-only image cannot load them.
 | --- | --- | --- |
 | `lfm2p5-350m` | `LiquidAI/LFM2.5-350M` | CPU or one GPU |
 | `lfm2p5-1p2b-instruct` | `LiquidAI/LFM2.5-1.2B-Instruct` | CPU or one GPU |
+| `llama3p2-1b-instruct` | `unsloth/Llama-3.2-1B-Instruct` | CPU or one GPU |
+| `llama3p2-3b-instruct` | `unsloth/Llama-3.2-3B-Instruct` | CPU or one GPU |
+| `ministral3-3b-instruct` | `mistralai/Ministral-3-3B-Instruct-2512-BF16` | CPU or one GPU |
+
+Llama uses Unsloth's public distributions so the worker can download pinned
+weights without a Hub token. The [Llama 3.2 license](https://www.llama.com/llama3_2/license/)
+applies. Ministral uses Mistral AI's BF16 checkpoint. Only the language decoder
+receives LoRA adapters. The pipeline accepts text and tools only.
 
 Use different data and run directories for each alias. To preview the smaller
 model, copy the example config into `aws-cpu.json`, choose an explicit CPU type
@@ -207,9 +215,22 @@ smithtune plan --provider sagemaker --data-dir ./data/aws-lfm350 \
 
 The instance type determines the device. CPU training uses float32 and GPU
 training uses BF16. Start with short conversations and inspect actual lengths
-and step counts. The tokenizer ceiling of 128,000 tokens provides no memory or
-throughput guarantee. The default reasoning policy is `omit`. These profiles
-use native generation masks and a plain assistant prompt. Replay parses
+and step counts. The context ceilings are 128,000 tokens for LiquidAI, 131,072
+for Llama and 262,144 for Ministral. Size the instance for the actual data.
+The 3B profiles alone need roughly 12 to 15 GiB for CPU weights before
+activations, adapters or reload. Keep the default reasoning policy `omit`.
+
+**Llama and Ministral.** Preparation saves the UTC date for reproducible
+template output across runs. Each training target must follow exactly the
+same tokens as its replay prompt. Llama accepts one tool call per assistant
+turn with JSON keys `name` and `parameters`. Its template drops accompanying
+assistant prose, so preparation excludes conversations that mix prose and
+calls in one turn or contain parallel calls. Ministral accepts prose followed
+by one or more `[TOOL_CALLS]name[ARGS]{...}` blocks. Check the rejection report
+before submitting a job.
+
+**LiquidAI.** These profiles use native generation masks and a plain assistant
+prompt. Replay parses
 bracketed tool calls with identifier names and literal keyword arguments.
 The native template puts any assistant prose before the call list. Extra
 text after the call list fails the format check. Preparation rejects targets
@@ -217,13 +238,16 @@ whose tool names or arguments cannot be recovered from the rendered tokens.
 Malformed completions stay visible as failed format checks. Generated calls
 are never executed.
 
-Both profiles completed a local CPU check with their pinned weights on 24
+Both LiquidAI profiles and Llama 3.2 1B completed a local CPU check with their pinned weights on 24
 synthetic inventory conversations. One epoch trained 45 targets across 18
 training conversations with five optimizer updates. The worker verified each
 export, reloaded the adapter and generated paired responses on two held-out
-tool prompts. Both adapters reproduced the tool name and arguments twice.
-The 1.2B base responses also chose the correct tools but appended text after
-the calls. This small check establishes pipeline behavior only. Live SageMaker
+tool prompts. All three adapters reproduced both tool names and arguments.
+The Llama base used `function` in place of `name`, and the LiquidAI 1.2B base
+appended prose after the calls. Both failed their native format checks.
+Both 3B profiles passed preparation with their pinned tokenizers and worker
+tests with reduced, randomly initialized models. Full 3B weights remain
+untested. These checks establish pipeline behavior only. Live SageMaker
 execution, long inputs and representative task quality still need validation.
 
 ### Pipeline tests on CPU instances
@@ -234,7 +258,7 @@ whole job lifecycle (staging, submission, training, export, collection) can be
 exercised on a CPU instance for cents. Prepare with
 `--model qwen3p5-0p8b-test` and set `instance_type` to an `ml.m*`, `ml.c*` or
 `ml.r*` type (for example `ml.m5.2xlarge`); the planner then runs the worker on
-`cpu`. CPU types are also available for the two LiquidAI profiles. Qwen 9B
+`cpu`. CPU types also work with the smaller profiles above. Qwen 9B
 and 27B require a GPU. Keep instance preferences all-CPU or all-GPU.
 `ml.t*` burstable types are not accepted.
 
@@ -430,8 +454,8 @@ Fireworks/Baseten's private optimizers has not been measured.
 
 `--aws-lora-targets` chooses the adapted modules inside the language model's
 decoder layers: `attention` (q/k/v/o, the default) or `all-linear` (adds the
-linear-attention projections on Qwen or short-convolution projections on LFM2,
-plus the MLP). The vision encoder, embeddings and
+MLP on every model, plus linear-attention projections on Qwen or
+short-convolution projections on LFM2). The vision encoder, embeddings and
 `lm_head` are never adapted. Changing targets changes memory and what is
 learned, so repeat measurements after changing them.
 

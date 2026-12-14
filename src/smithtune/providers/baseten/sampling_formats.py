@@ -25,6 +25,8 @@ PARSING_VERSION = "smithtune-baseten-replay-v1"
 
 _STOPS = {
     "hf_assistant": ("<|im_end|>",),
+    "hf_llama32": ("<|eot_id|>", "<|eom_id|>", "<|end_of_text|>"),
+    "hf_ministral3": ("</s>",),
     "hf_lfm2": ("<|im_end|>",),
     "hf_prefix_qwen3_5": ("<|im_end|>",),
     "hf_prefix_glm53_flash": ("<|user|>", "<|observation|>"),
@@ -60,7 +62,7 @@ def _without_stop(tokenizer, tokens: list[int], stops: list[str], stopped: bool)
     return tokens, None
 
 
-def _json(text: str) -> Any:
+def _json_decoder() -> json.JSONDecoder:
     def unique(pairs):
         value = {}
         for key, item in pairs:
@@ -72,7 +74,11 @@ def _json(text: str) -> Any:
     def invalid_constant(value):
         raise ValueError("non-finite JSON number")
 
-    return json.loads(text, object_pairs_hook=unique, parse_constant=invalid_constant)
+    return json.JSONDecoder(object_pairs_hook=unique, parse_constant=invalid_constant)
+
+
+def _json(text: str) -> Any:
+    return _json_decoder().decode(text)
 
 
 def _matches_type(value: Any, kind: str) -> bool:
@@ -169,6 +175,51 @@ def _call(name: str, arguments: dict, index: int) -> dict:
     return {"id": f"call_{index}", "type": "function", "function": {
         "name": name, "arguments": json.dumps(arguments, ensure_ascii=False, allow_nan=False),
     }}
+
+
+def _llama_calls(text: str, tools) -> tuple[str, list[dict]]:
+    boundaries = (*_STOPS["hf_llama32"], "<|begin_of_text|>", "<|start_header_id|>", "<|end_header_id|>")
+    if any(tag in text for tag in boundaries):
+        raise ValueError("unexpected Llama response boundary")
+    text = text.strip()
+    if not tools or not text.startswith("{"):
+        return text, []
+    try:
+        value = _json(text)
+    except ValueError:
+        if '"parameters"' in text or '"name"' in text:
+            raise
+        return text, []
+    if "parameters" not in value:
+        if "name" in value and "arguments" in value:
+            raise ValueError("Llama tool calls require parameters")
+        return text, []
+    if (set(value) != {"name", "parameters"} or not isinstance(value["name"], str)
+            or not isinstance(value["parameters"], dict)):
+        raise ValueError("invalid Llama tool call")
+    return "", [_call(value["name"], value["parameters"], 0)]
+
+
+def _ministral_calls(text: str) -> tuple[str, list[dict]]:
+    if any(tag in text for tag in ("</s>", "<s>", "[INST]", "[/INST]", "[TOOL_RESULTS]", "[/TOOL_RESULTS]")):
+        raise ValueError("unexpected Ministral response boundary")
+    content, marker, rest = text.partition("[TOOL_CALLS]")
+    if "[ARGS]" in content:
+        raise ValueError("unexpected Ministral arguments")
+    calls = []
+    while marker:
+        name, separator, arguments = rest.partition("[ARGS]")
+        if not separator:
+            raise ValueError("missing Ministral arguments")
+        arguments = arguments.lstrip()
+        value, end = _json_decoder().raw_decode(arguments)
+        if not isinstance(value, dict):
+            raise ValueError("expected a Ministral tool argument object")
+        calls.append(_call(name, value, len(calls)))
+        trailing, marker, rest = arguments[end:].partition("[TOOL_CALLS]")
+        if trailing.strip():
+            raise ValueError("unexpected text after Ministral tool call")
+    return content.strip(), calls
 
 
 def _xml_calls(body: str, *, glm: bool, tools) -> tuple[str, list[dict]]:
@@ -299,7 +350,11 @@ def parse_completion(renderer, model, tokens: list[int], stop_reason: str, tools
     candidate["sampling"] = sampling
     parse_tokens, ending = _without_stop(tokenizer, tokens, stops, stop_reason == "stop")
     try:
-        if model.renderer == "hf_lfm2":
+        if model.renderer in {"hf_llama32", "hf_ministral3"}:
+            text = tokenizer.decode(parse_tokens, skip_special_tokens=False)
+            reasoning = ""
+            content, calls = _llama_calls(text, tools) if model.renderer == "hf_llama32" else _ministral_calls(text)
+        elif model.renderer == "hf_lfm2":
             from smithtune.training.lfm import parse_response
 
             reasoning, content, calls = parse_response(tokenizer.decode(parse_tokens, skip_special_tokens=False))
@@ -322,6 +377,6 @@ def parse_completion(renderer, model, tokens: list[int], stop_reason: str, tools
         if calls:
             candidate["tool_calls"] = calls
         sampling["format_valid"] = stop_reason == "stop"
-    except (ValueError, ElementTree.ParseError) as exc:
+    except (ValueError, RecursionError, ElementTree.ParseError) as exc:
         sampling["parse_error"] = str(exc)
     return candidate

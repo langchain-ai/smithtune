@@ -35,9 +35,13 @@ def rendering_version(model: ModelSpec) -> str:
     try:
         transformers_version = metadata.version("transformers")
         if uses_hf_renderer(model):
-            from smithtune.hf_rendering import HF_RENDERING_VERSION
+            from smithtune.hf_rendering import HF_RENDERING_VERSION, INSTRUCT_RENDERERS
             from smithtune.native_rendering import NATIVE_MODELS, NATIVE_RENDERING_VERSION
 
+            if model.renderer in INSTRUCT_RENDERERS:
+                from smithtune.training.instruct import template_date
+
+                return f"smithtune-instruct-v1;date={template_date(model)};transformers={transformers_version}"
             implementation = (
                 NATIVE_RENDERING_VERSION if model.renderer in NATIVE_MODELS
                 else f"{HF_RENDERING_VERSION};trl={metadata.version('trl')}"
@@ -61,11 +65,15 @@ def load_training_renderer(model: ModelSpec) -> Any:
 
         return TMLRenderer(model)
     if uses_hf_renderer(model):
-        from smithtune.hf_rendering import HFRenderer, load_tokenizer
+        from smithtune.hf_rendering import HFRenderer, INSTRUCT_RENDERERS, load_tokenizer
         from smithtune.native_rendering import NATIVE_MODELS, NativePrefixRenderer
 
         if model.renderer in NATIVE_MODELS:
             return NativePrefixRenderer(model, load_tokenizer(model))
+        if model.renderer in INSTRUCT_RENDERERS:
+            from smithtune.training.instruct import InstructRenderer
+
+            return InstructRenderer(model, load_tokenizer(model))
         return HFRenderer(model, load_tokenizer(model))
     try:
         from training.renderer import get_renderer

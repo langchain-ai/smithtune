@@ -342,11 +342,13 @@ def test_cli_wires_aws_settings_and_rejects_unsupported_operations(tmp_path, cap
     listed = json.loads(capsys.readouterr().out)["models"]
     assert {model["alias"] for model in listed} == {
         "qwen3p5-9b", "qwen3p5-0p8b-test", "qwen3p8-27b", "lfm2p5-350m", "lfm2p5-1p2b-instruct",
+        "llama3p2-1b-instruct", "llama3p2-3b-instruct", "ministral3-3b-instruct",
     }
     assert all(model["experimental"] and not model["hardware_validated"] for model in listed)
     assert all(model["engine"] == "hf-peft" for model in listed)
     assert {model["alias"] for model in listed if model["cpu_supported"]} == {
         "lfm2p5-350m", "lfm2p5-1p2b-instruct", "qwen3p5-0p8b-test",
+        "llama3p2-1b-instruct", "llama3p2-3b-instruct", "ministral3-3b-instruct",
     }
     with pytest.raises(SystemExit):
         cli.main(["undeploy", "--provider", "sagemaker", "--confirm"])
@@ -416,7 +418,7 @@ def test_cpu_instances_are_restricted_by_recipe(tmp_path):
     settings = provider.settings_from_options(TrainingOptions(aws_config=_write_config(tmp_path, cpu)))
     assert settings.device == "cpu"
     prepared(tmp_path)
-    with pytest.raises(PipelineError, match="CPU instance types are allowed only"):
+    with pytest.raises(PipelineError, match="requires a GPU"):
         provider.plan(tmp_path, "cpu-test", settings)
     prepared(tmp_path, profile="qwen3p5-0p8b-test")
     plan = provider.plan(tmp_path, "cpu-test", settings)
@@ -560,11 +562,13 @@ def test_engine_profile_drives_models_targets_and_bundle_identity(tmp_path):
     assert HF_PEFT.identity() == {"name": "hf-peft", "contract": 2} and HF_PEFT.max_instances == 1
     assert set(aws.MODEL_SPECS) == set(RECIPES) == {
         "qwen3p5-9b", "qwen3p5-0p8b-test", "qwen3p8-27b", "lfm2p5-350m", "lfm2p5-1p2b-instruct",
+        "llama3p2-1b-instruct", "llama3p2-3b-instruct", "ministral3-3b-instruct",
     }
     assert all(spec.provider == "sagemaker" for spec in aws.MODEL_SPECS.values())
     assert all(resolve_recipe(name).engine == HF_PEFT for name in RECIPES)
     assert {name for name, recipe in RECIPES.items() if recipe.allow_cpu} == {
         "qwen3p5-0p8b-test", "lfm2p5-350m", "lfm2p5-1p2b-instruct",
+        "llama3p2-1b-instruct", "llama3p2-3b-instruct", "ministral3-3b-instruct",
     }
     with pytest.raises(PipelineError, match="unsupported open-training worker profile"):
         resolve_recipe("glm-5p3-flash")

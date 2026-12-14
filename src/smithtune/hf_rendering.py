@@ -12,6 +12,7 @@ from smithtune.providers.base import ModelSpec, PipelineError
 
 
 HF_RENDERER = "hf_assistant"
+INSTRUCT_RENDERERS = frozenset({"hf_llama32", "hf_ministral3"})
 HF_RENDERING_VERSION = "smithtune-hf-trl-v2"
 
 
@@ -40,7 +41,9 @@ def load_tokenizer(model: ModelSpec) -> Any:
             model.tokenizer_model,
             revision=model.tokenizer_revision,
             trust_remote_code=model.trust_remote_code,
-            config=PreTrainedConfig(),
+            # Ministral needs its model config to select the correct BPE backend.
+            # A generic config selects LlamaTokenizer and drops spaces.
+            config=None if model.renderer == "hf_ministral3" else PreTrainedConfig(),
         )
     except Exception as exc:
         raise PipelineError(
@@ -50,7 +53,9 @@ def load_tokenizer(model: ModelSpec) -> Any:
 
 
 def validate_hf_model(model: ModelSpec) -> None:
-    if model.renderer != HF_RENDERER and not (model.provider == "sagemaker" and model.renderer == "hf_lfm2"):
+    if model.renderer != HF_RENDERER and not (
+        model.provider == "sagemaker" and model.renderer in INSTRUCT_RENDERERS | {"hf_lfm2"}
+    ):
         raise PipelineError(
             f"Baseten renderer {model.renderer} is not supported by the native HF path; "
             "prepare again with a supported Baseten model"
