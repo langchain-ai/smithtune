@@ -1,6 +1,6 @@
 ---
 name: smithtune
-description: Run the smithtune fine-tuning flow end to end — select LangSmith trajectories and upload them as a dataset (pull, optional council triage, push), prepare it for Fireworks, Baseten, or Tinker, plan and train with base-vs-tuned evaluation, and optionally deploy. Use when a user wants to fine-tune a model on their LangSmith traces, build an SFT dataset from a tracing project, train or evaluate with smithtune, or resume/debug a smithtune run.
+description: Run the smithtune fine-tuning flow end to end — select LangSmith trajectories and upload them as a dataset (pull, optional council triage, push), prepare it for Fireworks, Baseten, Tinker, or experimental SageMaker, plan and train with base-vs-tuned evaluation, and optionally deploy. Use when a user wants to fine-tune a model on their LangSmith traces, build an SFT dataset from a tracing project, train or evaluate with smithtune, or resume/debug a smithtune run.
 ---
 
 # smithtune workflow
@@ -96,6 +96,18 @@ Continue from existing directories when they match the task. For an existing
 LangSmith dataset that smithtune did not create, `prepare` recovers per-turn
 tool data from the source traces only when the example's messages match the
 source trajectory exactly; otherwise it rejects those examples.
+
+## Experimental SageMaker jobs
+
+For `--provider sagemaker`, use the AWS guide shipped with the checkout
+(`docs/aws-training.md`). Use a separate preparation directory and explicit
+`--max-seq-len`. Start with `qwen3p5-9b`. Treat `qwen3p8-27b` as an unverified
+GPU pilot. Check the AWS account, execution role, S3 prefix and image digest.
+Use `--aws-config` on plan and train. The model selects the engine automatically.
+Review the instance choices, queue and runtime limits, cost and replay size
+before paid submission. Training returns a job receipt. Use `aws status`,
+`aws collect` after completion, then `evaluate` on the collected run if training
+included `--evaluate`. No endpoint is needed for replay.
 
 ## 1. Choose the source and write the filter
 

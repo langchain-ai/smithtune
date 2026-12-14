@@ -145,6 +145,7 @@ class TrainingOptions(CommonSFTSettings):
     spend_reserve_fraction: float | None = None
     max_dropped_training_rows: int | None = None
     aws_config: Path | None = None
+    aws_engine: str | None = None
     aws_trainer: str | None = None
     aws_max_cases: int | None = None
     aws_lora_targets: str | None = None

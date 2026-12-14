@@ -18,7 +18,7 @@ from smithtune.providers.base import PipelineError
 from smithtune.providers.baseten.sampling_formats import parse_completion, stop_sequences
 from smithtune.providers.sagemaker import sha256_file
 from smithtune.training.contracts import model_revision
-from smithtune.training.hf_sft import failure_diagnostics, gpu_diagnostics, read_bundle, report_stage
+from smithtune.training.hf_sft import failure_diagnostics, gpu_diagnostics, load_base_model, read_bundle, report_stage
 from smithtune.rendering import load_training_renderer
 from smithtune.training.inference import generate_tokens, last_logits, verify_loaded_adapter
 
@@ -63,7 +63,6 @@ def synthetic_behavior(case: dict, candidate: dict) -> bool:
 def run(input_dir: Path, model_dir: Path, *, device="cuda:0", max_new_tokens=96) -> dict:
     import torch
     from peft import PeftModel
-    from transformers import AutoModelForImageTextToText
 
     report_stage("verify_reload_inputs")
     metadata = _load_json(input_dir / "reload.json")
@@ -83,10 +82,7 @@ def run(input_dir: Path, model_dir: Path, *, device="cuda:0", max_new_tokens=96)
     print(json.dumps({"smithtune_event": "runtime", **gpu_diagnostics()}), flush=True)
     report_stage("reload_base_model")
     renderer = load_training_renderer(spec)
-    base = AutoModelForImageTextToText.from_pretrained(
-        spec.base_model, revision=model_revision(spec), trust_remote_code=False,
-        dtype=torch.float32 if device == "cpu" else torch.bfloat16, attn_implementation="sdpa",
-    ).to(device)
+    base = load_base_model(spec, device).to(device)
     report_stage("reload_adapter")
     model = PeftModel.from_pretrained(base, input_dir / "export/adapter", is_trainable=False).eval()
     if any(parameter.requires_grad for parameter in model.parameters()):
@@ -125,7 +121,7 @@ def run(input_dir: Path, model_dir: Path, *, device="cuda:0", max_new_tokens=96)
     report_stage("exporting")
     result = {"schema_version": 1, "operation": "adapter_reload_smoke", "synthetic_only": True,
               "source_run_id": bundle["run_id"], "base_model": spec.base_model,
-              "base_model_revision": spec.tokenizer_revision, "source_export_sha256": sha256_file(input_dir / "export/result.json"),
+              "base_model_revision": model_revision(spec), "source_export_sha256": sha256_file(input_dir / "export/result.json"),
               "adapter": integrity, "max_abs_probe_logit_delta": delta, "optimizer_steps": 0,
               "generation_count": len(generations), "max_new_tokens": max_new_tokens,
               "format_valid_count": sum(row["candidate"]["sampling"]["format_valid"] for row in generations),

@@ -11,7 +11,7 @@ from smithtune import cli, rendering
 from smithtune.artifacts import _json_dump, _jsonl_dump, _load_json, _load_jsonl
 from smithtune.providers import get_provider, sagemaker as aws
 from smithtune.providers.sagemaker import provider as aws_provider
-from smithtune.providers.base import ModelOptions, PipelineError, TrainingOptions
+from smithtune.providers.base import ModelOptions, ModelSpec, PipelineError, TrainingOptions
 from smithtune.providers.baseten.provider import MODEL_SPECS as BASETEN_MODELS
 from smithtune.training.hf_sft import as_example, read_bundle, render_conversations
 from tests.binding_fixtures import bound_row
@@ -334,13 +334,13 @@ def test_cli_wires_aws_settings_and_rejects_unsupported_operations(tmp_path, cap
     parser = cli._parser()
     args = parser.parse_args(["plan", "--provider", "sagemaker", "--aws-config", str(path)])
     assert cli._settings_from_args(args).aws == config()
-    for provider in ("fireworks", "baseten"):
+    for provider in ("fireworks", "baseten", "tinker"):
         args = parser.parse_args(["plan", "--provider", provider, "--aws-config", str(path)])
         with pytest.raises(PipelineError, match="requires --provider sagemaker"):
             cli._settings_from_args(args)
     cli.main(["models", "list", "--provider", "sagemaker"])
     listed = json.loads(capsys.readouterr().out)["models"]
-    assert {model["alias"] for model in listed} == {"qwen3p5-9b", "qwen3p5-0p8b-test"}
+    assert {model["alias"] for model in listed} == {"qwen3p5-9b", "qwen3p5-0p8b-test", "qwen3p8-27b"}
     assert all(model["experimental"] and not model["hardware_validated"] for model in listed)
     with pytest.raises(SystemExit):
         cli.main(["undeploy", "--provider", "sagemaker", "--confirm"])
@@ -404,6 +404,7 @@ def test_worker_rejects_truncation_empty_targets_and_invalid_masks(tokens, weigh
 
 
 def test_cpu_instances_are_allowed_only_for_the_pipeline_test_profile(tmp_path):
+    from smithtune.training.contracts import model_revision
     cpu = config(instance_type="ml.m5.xlarge", hourly_rate_usd=0.23)
     provider = aws.SageMakerProvider(session_factory=lambda _: pytest.fail("planning contacted AWS"))
     settings = provider.settings_from_options(TrainingOptions(aws_config=_write_config(tmp_path, cpu)))
@@ -414,7 +415,7 @@ def test_cpu_instances_are_allowed_only_for_the_pipeline_test_profile(tmp_path):
     prepared(tmp_path, profile="qwen3p5-0p8b-test")
     plan = provider.plan(tmp_path, "cpu-test", settings)
     assert plan["worker_settings"]["device"] == "cpu"
-    assert plan["training"]["model_revision"] == aws.MODEL_SPECS["qwen3p5-9b"].tokenizer_revision
+    assert plan["training"]["model_revision"] == model_revision(aws.MODEL_SPECS["qwen3p5-0p8b-test"])
     assert any("CPU training" in warning for warning in plan["warnings"])
     gpu = provider.settings_from_options(TrainingOptions(aws_config=_write_config(tmp_path, config())))
     assert gpu.device == "cuda:0"
@@ -539,7 +540,7 @@ def test_cli_rendering_switch_is_sagemaker_only(tmp_path):
     assert cli._settings_from_args(args).single_pass is True
     args = parser.parse_args(["plan", "--provider", "sagemaker", "--aws-config", str(path), "--aws-rendering", "per-target"])
     assert cli._settings_from_args(args).single_pass is False
-    for provider in ("fireworks", "baseten"):
+    for provider in ("fireworks", "baseten", "tinker"):
         args = parser.parse_args(["plan", "--provider", provider, "--aws-rendering", "per-target"])
         with pytest.raises(PipelineError, match="requires --provider sagemaker"):
             cli._settings_from_args(args)
@@ -548,19 +549,15 @@ def test_cli_rendering_switch_is_sagemaker_only(tmp_path):
 
 
 def test_engine_profile_drives_models_targets_and_bundle_identity(tmp_path):
-    from smithtune.training import contracts
-    from smithtune.training.engines import HF_PEFT
+    from smithtune.training.engines import HF_PEFT, RECIPES, resolve_recipe
 
     assert HF_PEFT.identity() == {"name": "hf-peft", "contract": 2} and HF_PEFT.max_instances == 1
-    assert set(aws.MODEL_SPECS) == set(HF_PEFT.models) == {"qwen3p5-9b", "qwen3p5-0p8b-test"}
+    assert set(aws.MODEL_SPECS) == set(RECIPES) == {"qwen3p5-9b", "qwen3p5-0p8b-test", "qwen3p8-27b"}
     assert all(spec.provider == "sagemaker" for spec in aws.MODEL_SPECS.values())
-    # The names the worker and its tests already use are views of the profile.
-    assert dict(HF_PEFT.lora_target_sets) == contracts.LORA_TARGET_SETS
-    assert dict(HF_PEFT.weight_revisions) == contracts.MODEL_REVISIONS
-    assert contracts.CPU_TRAINING_PROFILES == HF_PEFT.cpu_models == {"qwen3p5-0p8b-test"}
-    assert HF_PEFT.loss == contracts.LOSS_IMPLEMENTATION
+    assert all(resolve_recipe(name).engine == HF_PEFT for name in RECIPES)
+    assert {name for name, recipe in RECIPES.items() if recipe.allow_cpu} == {"qwen3p5-0p8b-test"}
     with pytest.raises(PipelineError, match="unsupported open-training worker profile"):
-        HF_PEFT.weight_revision("glm-5p3-flash")
+        resolve_recipe("glm-5p3-flash")
     prepared(tmp_path)
     run = tmp_path / "run"
     provider = aws.SageMakerProvider(session_factory=lambda _: FakeAWS())
@@ -688,3 +685,96 @@ def test_status_reports_the_warm_pool_and_stop_releases_it_after_the_job_ends(tm
     remote.request["ResourceConfig"].update(KeepAlivePeriodInSeconds=0, TrainingPlanArn=PLAN_ARN.replace("b300-day", "another"))
     with pytest.raises(PipelineError, match="resources do not match"):
         provider.status(run)
+
+
+def test_qwen38_plan_resolves_pinned_recipe_and_validates_every_instance(tmp_path):
+    from smithtune.training.engines import HF_PEFT
+
+    provider = aws.SageMakerProvider(session_factory=lambda _: pytest.fail("planning contacted AWS"))
+    model = prepared(tmp_path, "qwen3p8-27b")
+    assert provider.model_from_options(ModelOptions(model=model.base_model, max_seq_len=4096)).name == model.name
+    gpu = config(instance_type="ml.g7e.4xlarge")
+    args = ["plan", "--provider", "sagemaker", "--aws-config", str(_write_config(tmp_path, gpu))]
+    for requested in ([], ["--aws-engine", "auto"], ["--aws-engine", "hf-peft"]):
+        settings = cli._settings_from_args(cli._parser().parse_args(args + requested))
+        plan = provider.plan(tmp_path, "pilot", settings)
+        assert plan["engine"] == HF_PEFT.identity()
+        assert plan["training"]["model_revision"] == model.tokenizer_revision
+        assert plan["training"]["model"]["renderer"] == "hf_assistant"
+        assert any("unverified" in note for note in plan["warnings"])
+    with pytest.raises(PipelineError, match="requires training engine"):
+        provider.plan(tmp_path, "pilot", replace(settings, engine="distributed"))
+    pool = fallback_config(instance_preferences=[
+        {"instance_type": gpu.instance_type, "hourly_rate_usd": 6},
+        {"instance_type": "ml.g6e.4xlarge", "hourly_rate_usd": 4},
+    ])
+    with pytest.raises(PipelineError, match="ml.g6e.4xlarge"):
+        provider.plan(tmp_path, "pilot", replace(settings, aws=pool))
+
+
+@pytest.mark.parametrize("provider", ["fireworks", "baseten", "tinker"])
+def test_engine_pin_is_sagemaker_only(provider):
+    with pytest.raises(PipelineError, match="requires --provider sagemaker"):
+        get_provider(provider).settings_from_options(TrainingOptions(aws_engine="hf-peft"))
+
+
+def test_sagemaker_rejects_non_best_checkpoint_options():
+    with pytest.raises(PipelineError, match="sampler_checkpoints"):
+        aws.SageMakerProvider().settings_from_options(TrainingOptions(sampler_checkpoints="all"))
+    with pytest.raises(PipelineError, match="checkpoint-step"):
+        cli._run_sagemaker_evaluation(SimpleNamespace(checkpoint_step=2))
+
+
+def test_qwen38_real_tokenizer_prepare_plan_and_tool_replay(tmp_path):
+    import os
+
+    if os.environ.get("SMITHTUNE_TOKENIZER_TESTS") != "1":
+        pytest.skip("requires the pinned Qwen tokenizer")
+    from tests.test_provider_adapter import _write_raw_dataset
+    from tests.test_sagemaker_evaluation import REPLAY
+
+    _write_raw_dataset(tmp_path, count=20)
+    provider = aws.SageMakerProvider(session_factory=lambda _: pytest.fail("planning contacted AWS"))
+    provider.prepare("workspace-id", "dataset-id", tmp_path,
+                     model_options=ModelOptions(model="qwen3p8-27b", max_seq_len=4096),
+                     fetch=False, sync_splits=False)
+    settings = aws.SageMakerSFTSettings(aws=config(instance_type="ml.g7e.4xlarge"))
+    plan = provider.plan(tmp_path, "pilot", settings, replay=REPLAY)
+    assert plan["training_examples"]["train"]["supervised_tokens"] > 0
+    assert plan["evaluation"]["cases"] > 0
+
+    # Render two assistant actions with a real tool result between them. Compare
+    # every original token and loss weight after expanding the merged sequence.
+    from smithtune.training.tokens import read_token_split
+    from smithtune.rendering import expand_token_sequence
+
+    model = ModelSpec(**plan["model"])
+    renderer = rendering.load_training_renderer(model)
+    tools_dir = tmp_path / "tools"
+    prepared(tools_dir, "qwen3p8-27b")
+    row = _load_jsonl(tools_dir / "prepared/train.jsonl")[0]
+    original = rendering.render_row_tokens(row, model, renderer=renderer, include_loss_mask=True, reduction="none")
+    write_token_cache(tools_dir, model, renderer=renderer)
+    merged = read_token_split(tools_dir / "tokens", "train", max_seq_len=4096)[0]
+    assert len(original) == 2 and len(merged) == 1
+    restored = expand_token_sequence(merged[0])
+    assert [(e.token_ids, e.token_weights) for e in restored] == [(e.token_ids, e.token_weights) for e in original]
+
+
+def test_old_cpu_bundle_with_shared_tokenizer_revision_still_loads(tmp_path):
+    from smithtune.training.contracts import model_revision
+
+    spec = prepared(tmp_path, "qwen3p5-0p8b-test")
+    settings = aws.SageMakerSFTSettings(aws=config(instance_type="ml.m5.xlarge"), device="cpu")
+    provider = aws.SageMakerProvider(session_factory=lambda _: FakeAWS())
+    provider.train(tmp_path, tmp_path / "run", "cpu-test", settings, confirm=True)
+    path = tmp_path / "run/input/bundle.json"
+    bundle = _load_json(path)
+    assert bundle["training"]["model_revision"] == model_revision(spec) != spec.tokenizer_revision
+    bundle["training"]["model_revision"] = spec.tokenizer_revision
+    _json_dump(path, bundle)
+    assert read_bundle(path.parent)[1] == spec
+    bundle["training"]["model_revision"] = "unknown"
+    _json_dump(path, bundle)
+    with pytest.raises(PipelineError, match="training specification"):
+        read_bundle(path.parent)

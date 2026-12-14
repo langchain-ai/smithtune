@@ -1,9 +1,9 @@
 # Experimental SageMaker custom training
 
 This prototype adds customer-account SageMaker Training Jobs to SmithTune. It
-currently targets **Qwen3.5-9B, text/tool trajectories, LoRA, one GPU**. No
-32K/128K profile or production configuration is validated on AWS; see the
-status below. The model registry's context ceiling is not a tested GPU memory
+trains **text and tool trajectories with LoRA on one GPU**. Qwen3.5-9B has
+completed synthetic AWS runs. Qwen3.8-27B has offline tests only. Production
+training and 128K contexts still need validation. The model registry's context ceiling is not a tested GPU memory
 guarantee.
 
 Preparation reuses SmithTune's existing Baseten-compatible tokenizer, native
@@ -27,6 +27,8 @@ Qwen3.5-9B GPUs. The later synthetic 9B runs used TRL and the chunked loss:
 | 2,538 tokens | `ml.g6.2xlarge` (L4, 24 GB) | 19.90 GiB |
 | 18,751 tokens | `ml.g6e.2xlarge` (L40S, 48 GB) | 34.62 GiB |
 
+Later Qwen3.5-9B probes with accelerated kernels reached 39,469 tokens on L40S
+and 94,439 on RTX PRO 6000. See the [measured memory and kernel settings](#container-and-development-checks).
 These were one-epoch pipeline tests on synthetic tool conversations, not a
 controlled throughput benchmark or a model-quality claim. Earlier short L40S
 and A10G training runs and a separate L4 adapter reload also passed.
@@ -82,7 +84,7 @@ than steady-state throughput. There is no public benchmark CLI command yet.
 Use one L40S job for the initial probes, a 600-second runtime limit, and stop on
 OOM or non-finite loss. The loss now skips ignored positions and chunks the
 vocabulary projection. The table above measures the full training flow up to
-18,751 tokens; activation memory at larger lengths remains unmeasured.
+18,751 tokens before kernel acceleration. Longer probes are reported below.
 Larger L40S instance sizes add host RAM, not GPU
 memory. Benchmarking may expose a need for worker optimization or different
 hardware before reaching agent-scale contexts.
@@ -147,6 +149,38 @@ Create a local `aws-job.json` with real customer resource references:
 }
 ```
 
+### Engine selection and the 27B pilot
+
+The planner uses the prepared model to select a recipe. The default
+`--aws-engine auto` and explicit `--aws-engine hf-peft` currently resolve to
+the same single-GPU worker. `--aws-trainer trl` selects its default training
+loop. `--aws-trainer torch` selects the reference loop. Repeat any overrides
+on both `plan` and `train`. The plan, staged bundle and export record the
+resolved engine and contract version. Use an image built from this revision
+for the new profile. Older images do not recognize it.
+
+For a first 27B test, prepare a separate directory with `--model qwen3p8-27b`
+and an explicit short limit such as `--max-seq-len 4096`. Use whole synthetic
+tool conversations that fit and include training, validation and test rows.
+Change the example config above to a high-memory instance such as
+`ml.g7e.4xlarge` (96 GB GPU) and check the account's quota and rate first.
+The example L40S cannot hold these weights. Preview without submitting:
+
+```bash
+smithtune plan --provider sagemaker --data-dir ./data/aws-qwen38 \
+  --aws-config ./aws-job-27b.json --aws-engine auto \
+  --max-epochs 1 --batch-size 1 --evaluate --max-points-per-trajectory 1
+```
+
+The 27B architecture requires at least 50.95 GiB for BF16 weights alone.
+The planner checks known per-card memory limits for each configured instance
+including fallbacks. Unknown families remain unverified. No instance is
+selected automatically. Check the actual longest sequence, number of optimizer
+steps, generated answer count, runtime and queue limits. After approval, use
+the same flags on `train` and follow the collection and evaluation steps below.
+Check finite losses, adapter reload, tool parsing and paired answers before
+trying longer contexts. No endpoint is required.
+
 ### Pipeline tests on CPU instances
 
 The `qwen3p5-0p8b-test` profile uses the pinned Qwen3.5-9B tokenizer, chat
@@ -201,8 +235,8 @@ How much this saves depends on the formatter. Measured on the OpenSWE dataset,
 per-target examples repeat history 19 times over with the GLM-5.3-Flash formatter
 (129.5M tokens per epoch against 6.7M) and 23 times with DeepSeek-V4, and both
 nest exactly. Qwen3.5 does not nest: its formatter keeps one boundary token
-separate in the answer being trained and merged in later history. The two
-profiles this worker supports therefore train on the same examples as before.
+separate in the answer being trained and merged in later history. Qwen3.8 examples can merge when the exact prefix check passes.
+Review the resulting step count when changing profiles.
 
 `plan` reports `training_examples`: conversations, sequences, targets, tokens and
 the repeated per-target token total for each split, plus optimizer steps per
@@ -649,8 +683,8 @@ at 4.8K tokens and about 10× faster at 18.8K. Two longer synthetic probes on
 the same image then measured 37.46 GiB at 39,469 tokens (L40S) and 65.23 GiB at
 94,439 tokens (`ml.g7e.2xlarge`, RTX PRO 6000 Blackwell, 96 GB). All four points fit
 17.60 GiB + 0.504 GiB per 1K tokens within 0.05 GiB (previously 0.91 GiB per 1K
-without the kernels). At that rate the 131,072-token limit needs about 84 GiB, so
-a 96 GB card holds it on one GPU. In `us-west-2`, `ml.p5.4xlarge` (one H100) training
+without the kernels). At that rate the 131,072-token limit needs about 84 GiB, but
+that estimate still needs a live run on a 96 GB card. In `us-west-2`, `ml.p5.4xlarge` (one H100) training
 requires a flexible training plan; on-demand submission is rejected.
 Inspect the image before pushing to the customer's approved ECR repository,
 then use its immutable digest

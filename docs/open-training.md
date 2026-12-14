@@ -26,7 +26,7 @@ this worker does not claim identical optimizers or results.
 | --- | --- |
 | Which libraries? | Transformers implements the model, PEFT supplies LoRA, and TRL SFTTrainer manages training over PyTorch. TRL is the default; the Torch reference loop remains selectable for tests. |
 | What does a trainer read? | Token files, not conversations: token IDs, the spans that carry loss and, for evaluation, prompt token IDs. Rendering and answer parsing stay where SmithTune's pinned formatter is installed, so a trainer's image needs none of it. |
-| Can a different trainer be used? | That is the purpose of the engine profile in `training/engines.py`. A bundle names the engine it was staged for and a worker refuses any other. One engine exists; a second would bring its own image and profile and return the same result fields. |
+| Can a different trainer be used? | That is the purpose of the engine profile in `training/engines.py`. A bundle names the engine it was staged for and a worker refuses any other. The model selects a training recipe through `resolve_recipe`. All current recipes use `hf-peft`. A second engine needs its own profile, image and worker that honors the input and result contracts. |
 | One worker for AWS and GCP? | Yes, that is the intended boundary. `training/worker.py` accepts local input, model-output and checkpoint directories. No cloud SDK calls belong in the training loop. |
 | One image? | Share dependency pins, training code and export format. Keep cloud entrypoints small. AWS has a training/experimental-serving image; a shared base can follow once Vertex requirements are known. |
 | How is compute chosen? | Explicit hardware and runtime settings. Qualify model, precision, LoRA targets/rank, rendered length and microbatch size by measurement. Parameter count alone does not prove GPU fit. |
@@ -70,8 +70,7 @@ Both backends use TRL's chunked next-token loss. It skips ignored positions and
 projects scored positions through `lm_head` in 256-token checkpointed chunks.
 This removes the full-sequence vocabulary-logit allocation. CPU tests compare
 losses, gradients, updates and validation against the full-logits objective.
-GPU memory is measured through 18,751 tokens on synthetic data; larger contexts
-and steady-state GPU speed still need measurement. The
+Accelerated 9B synthetic probes reached 94,439 tokens. Representative throughput still needs measurement. The
 implementation uses a private TRL helper, so keep its version pinned and rerun
 the loss tests on upgrades.
 
@@ -130,8 +129,8 @@ not provision hardware. CPU is supported only for the small pipeline test profil
 
 ## What still needs testing
 
-- Measure memory and steady-state step time beyond the tested 18,751-token
-  synthetic profile, including the required 32K/128K target. A model's context
+- Measure representative 9B throughput and validate 128K. Run Qwen3.8-27B
+  at short context first and verify adapter reload and merged-target replay. A model's context
   ceiling is not a tested hardware profile.
 - Run representative real 9B data through training and in-job evaluation,
   then inspect quality and tool-call parsing.

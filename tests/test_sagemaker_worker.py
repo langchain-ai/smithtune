@@ -395,3 +395,35 @@ def test_no_epoch_starts_that_cannot_finish_before_the_deadline(monkeypatch):
     ticks = iter(range(0, 10_000, 50))
     assert "stopped_early" not in train_loop(ScalarModel(), rows, rows, CommonSFTSettings(max_epochs=1, batch_size=1),
                                              device="cpu", deadline=1.0)
+
+
+def test_qwen38_worker_rejects_different_architecture(monkeypatch):
+    from smithtune.providers.sagemaker import MODEL_SPECS
+    from smithtune.training.hf_sft import load_base_model
+
+    wrong = SimpleNamespace(config=SimpleNamespace(model_type="other"))
+    monkeypatch.setattr(transformers.AutoModelForImageTextToText, "from_pretrained", lambda *a, **k: wrong)
+    with pytest.raises(PipelineError, match="architecture"):
+        load_base_model(MODEL_SPECS["qwen3p8-27b"], "cpu")
+
+
+def test_qwen38_pinned_decoder_without_allocating_weights():
+    import os
+
+    if os.environ.get("SMITHTUNE_TOKENIZER_TESTS") != "1":
+        pytest.skip("requires pinned Qwen config")
+    from smithtune.training.engines import resolve_recipe
+
+    recipe = resolve_recipe("qwen3p8-27b")
+    config = transformers.AutoConfig.from_pretrained(recipe.model.base_model, revision=recipe.weight_revision)
+    assert config.model_type == recipe.decoder.model_type
+    with torch.device("meta"):
+        model = transformers.AutoModelForImageTextToText.from_config(config, attn_implementation="sdpa")
+        size = sum(p.numel() for p in model.parameters()) * 2 / 2**30
+        assert recipe.bf16_weight_gib <= size < recipe.bf16_weight_gib + 0.01
+        for targets, count in (("attention", 64), ("all-linear", 496)):
+            modules = [name for name, _ in model.named_modules() if recipe.decoder.module_scope in name
+                       and name.rsplit(".", 1)[-1] in recipe.decoder.target_sets[targets]]
+            assert len(modules) == count
+        adapted = configure_lora(model, 8, decoder=recipe.decoder)
+        assert sum(p.numel() for p in adapted.parameters() if p.requires_grad) == 5_242_880

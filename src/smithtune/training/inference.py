@@ -56,4 +56,3 @@ def generate_tokens(model, tokens: list[int], *, device, eos_token_id: int | lis
     return {"tokens": completion, "prompt_tokens": len(tokens), "output_tokens": len(completion),
             "elapsed_seconds": time.monotonic() - started,
             "stop_reason": "stop" if completion[-1] in stops else "length"}
-

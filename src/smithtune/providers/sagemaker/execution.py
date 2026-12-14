@@ -36,6 +36,21 @@ def instance_is_gpu(instance_type: str) -> bool:
     return re.match(r"ml\.[gp]", instance_type) is not None
 
 
+# Conservative per-card upper bounds, never aggregate a host's GPUs. Unknown
+# families stay explicit experiments. These checks cannot prove context fit.
+_GPU_MEMORY_UPPER_GIB = {
+    "g4dn": 16, "g5": 24, "g6": 24, "g6e": 48, "g7": 32, "g7e": 96,
+    "p2": 12, "p3": 16, "p3dn": 32, "p4d": 40, "p4de": 80, "p5": 80,
+}
+
+
+def validate_weight_fit(instance: str, model: str, weight_gib: float | None) -> None:
+    memory = _GPU_MEMORY_UPPER_GIB.get(instance.split(".")[1])
+    if memory is not None and weight_gib is not None and memory < weight_gib:
+        raise PipelineError(f"{instance} cannot hold {model} BF16 weights on one GPU "
+                            f"(at least {weight_gib} GiB before activations). Choose a higher-memory instance.")
+
+
 def _validate_hourly_rate(value) -> None:
     if (isinstance(value, bool) or not isinstance(value, (int, float))
             or not math.isfinite(value) or value <= 0):
@@ -171,5 +186,3 @@ class AWSJobConfig:
             value = getattr(self, name)
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise PipelineError(f"{name} must be a nonempty key reference")
-
-

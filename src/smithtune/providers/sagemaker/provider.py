@@ -12,22 +12,24 @@ from typing import Any
 
 from smithtune.artifacts import _json_dump, _load_json, output_lock
 from smithtune.models import resolve_model_options
-from smithtune.providers.sagemaker.execution import AWSJobConfig, split_s3_uri
+from smithtune.providers.sagemaker.execution import AWSJobConfig, split_s3_uri, validate_weight_fit
 from smithtune.providers.base import CommonSFTSettings, ModelOptions, ModelSpec, PipelineError, TrainingOptions
 from smithtune.rendering import resolve_rendering_model
-from smithtune.training.contracts import BUNDLE_SCHEMA_VERSION, CPU_TRAINING_PROFILES, ENGINE, EVALUATION_REQUEST_FILE, OPTIONAL_BUNDLE_FILES, PREPARED_FILES, TOKEN_BUNDLE_FILES, describe_sft_job, load_prepared as load_worker_prepared, sha256_file, WorkerSettings
+from smithtune.training.engines import resolve_recipe
+from smithtune.training.contracts import BUNDLE_SCHEMA_VERSION, WORKER_MODELS, EVALUATION_REQUEST_FILE, OPTIONAL_BUNDLE_FILES, PREPARED_FILES, TOKEN_BUNDLE_FILES, describe_sft_job, load_prepared as load_worker_prepared, sha256_file, WorkerSettings
 from smithtune.training.evaluation import EvaluationSettings, MAX_CASES_LIMIT, build_requests
 from smithtune.training.tokens import ensure_token_files
 
 
 # Reuse the existing pinned formatter. This is an experimental worker target,
 # not a claim that any particular hardware/context combination has been tested.
-MODEL_SPECS = {name: replace(spec, provider="sagemaker") for name, spec in ENGINE.models.items()}
+MODEL_SPECS = {name: replace(spec, provider="sagemaker") for name, spec in WORKER_MODELS.items()}
 TERMINAL_STATUSES = {"Completed", "Failed", "Stopped"}
 
 
 @dataclass(frozen=True)
 class SageMakerSFTSettings(WorkerSettings):
+    engine: str = "auto"
     aws: AWSJobConfig | None = None
     lora_rank: int = 8
     # Guard, not a selector: evaluation cases come from --max-points-per-trajectory.
@@ -159,6 +161,7 @@ class SageMakerProvider:
         settings = SageMakerSFTSettings(
             **{field.name: getattr(options, field.name) for field in fields(CommonSFTSettings)},
             lora_rank=8 if options.lora_rank is None else options.lora_rank, aws=config,
+            engine=options.aws_engine or "auto",
             trainer_backend=options.aws_trainer or "trl",
             lora_targets=options.aws_lora_targets or "attention",
             single_pass=(options.aws_rendering or "single-pass") == "single-pass",
@@ -184,6 +187,13 @@ class SageMakerProvider:
             raise PipelineError("SageMaker requires SageMaker SFT settings")
         settings.validate()
         manifest, rows = load_prepared(data_dir)
+        recipe = resolve_recipe(manifest["model"]["name"], engine=settings.engine)
+        if settings.device == "cpu" and not recipe.allow_cpu:
+            raise PipelineError("CPU instance types are allowed only for the qwen3p5-0p8b-test pipeline profile; choose GPU instance types")
+        if settings.device not in recipe.engine.devices or settings.aws.instance_count > recipe.engine.max_instances:
+            raise PipelineError(f"unsupported device or instance count for {recipe.engine.name}")
+        for instance in settings.aws.instance_rates():
+            validate_weight_fit(instance, recipe.model.name, recipe.bf16_weight_gib)
         # Rendered once per prepared data set and cached beside it; no AWS call is involved.
         tokens_dir, tokens = ensure_token_files(data_dir, ModelSpec(**manifest["model"]), rows)
         token_hashes = {"tokens/manifest.json": sha256_file(tokens_dir / "manifest.json"),
@@ -197,8 +207,6 @@ class SageMakerProvider:
 
             with tempfile.TemporaryDirectory(prefix=".replay-plan-") as scratch:
                 evaluation = stage_evaluation(data_dir, Path(scratch), replay, settings, run_id)
-        if settings.device == "cpu" and manifest["model"]["name"] not in CPU_TRAINING_PROFILES:
-            raise PipelineError("CPU instance types are allowed only for the qwen3p5-0p8b-test pipeline profile; choose GPU instance types")
         request = training_request(settings.aws, run_id)
         rates = settings.aws.instance_rates()
         known_rates = [rate for rate in rates.values() if rate is not None]
@@ -206,7 +214,8 @@ class SageMakerProvider:
         duration = settings.aws.instance_count * settings.aws.max_runtime_seconds / 3600
         return {
             "provider": self.name, "run_id": run_id, "experimental": True,
-            "engine": ENGINE.identity(),
+            "engine": recipe.engine.identity(),
+            "bf16_weight_gib_lower_bound": recipe.bf16_weight_gib,
             # Submission returns once AWS accepts the job; no local process must stay alive.
             "execution": {"requires_active_client": False},
             "model": manifest["model"], "dataset": manifest["split"],
@@ -237,6 +246,9 @@ class SageMakerProvider:
                         "compute charge inside the plan's window. Storage and logs are separate.",
             },
             "warnings": [
+                *([f"{recipe.model.base_model} full-size GPU training and replay are unverified. "
+                   "Start with a short context on a high-memory GPU."]
+                  if settings.device != "cpu" and not recipe.gpu_tested else []),
                 *([f"A warm pool keeps the instance, and its billing, for up to {settings.aws.keep_alive_seconds} seconds after the job "
                    "ends. Run smithtune aws stop --confirm once the job has ended to release it sooner."]
                   if settings.aws.keep_alive_seconds else []),

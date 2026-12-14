@@ -359,6 +359,7 @@ def _parser() -> argparse.ArgumentParser:
             "SageMaker-only options", "Require --provider sagemaker; rejected by other providers.",
         )
         sagemaker_group.add_argument("--aws-config", type=Path, help="SageMaker job configuration JSON; see docs/aws-training.md")
+        sagemaker_group.add_argument("--aws-engine", choices=("auto", "hf-peft"), help="Resolve the model's training engine (default: auto) or require hf-peft")
         sagemaker_group.add_argument("--aws-trainer", choices=("trl", "torch"), help="SageMaker worker backend (default: trl; torch is the reference loop used by parity tests)")
         sagemaker_group.add_argument("--aws-lora-targets", choices=("attention", "all-linear"), help="LoRA modules in the language model: attention q/k/v/o (default) or every decoder-layer linear projection")
         sagemaker_group.add_argument("--aws-rendering", choices=("single-pass", "per-target"), help="SageMaker training examples: single-pass trains a conversation once when its per-target examples are exact prefixes of one another (default); per-target keeps one example per assistant target")
@@ -593,9 +594,9 @@ def _run_fireworks_evaluation(args):
 
 
 def _run_sagemaker_evaluation(args):
+    """Judge and publish the answers a SageMaker job generated; nothing is sampled here."""
     if args.checkpoint_step is not None:
         raise PipelineError("SageMaker replay uses the best exported adapter and does not accept --checkpoint-step")
-    """Judge and publish the answers a SageMaker job generated; nothing is sampled here."""
     from smithtune.providers.sagemaker.sampling import PrecomputedSampler, checkpoint_from_run, require_comparable_adapter
 
     if args.serving_mode not in (None, "sampler") or any(value is not None for value in (

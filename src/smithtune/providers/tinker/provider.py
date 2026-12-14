@@ -193,7 +193,7 @@ class TinkerProvider:
 
     def settings_from_options(self, options: TrainingOptions) -> TinkerSFTSettings:
         """Resolve Tinker defaults and reject options for other providers."""
-        if any(getattr(options, name) is not None for name in ("aws_config", "aws_trainer", "aws_max_cases", "aws_lora_targets", "aws_rendering")):
+        if any(getattr(options, name) is not None for name in ("aws_config", "aws_engine", "aws_trainer", "aws_max_cases", "aws_lora_targets", "aws_rendering")):
             raise PipelineError("using AWS options requires --provider sagemaker")
         if any(getattr(options, name) is not None for name in (
             "lora_alpha", "pipeline_depth", "training_mode", "training_shape", "provisioning_timeout",

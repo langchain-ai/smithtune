@@ -48,16 +48,19 @@ def fake_renderer():
 
 
 @pytest.fixture
-def staged(tmp_path, monkeypatch):
+def staged(tmp_path, monkeypatch, request):
     """Plan and submit with replay; fake the model, renderer and AWS."""
     from transformers import AutoModelForImageTextToText
     from smithtune.providers.baseten import sampling_formats
 
-    prepared(tmp_path)
+    profile = getattr(request, "param", "qwen3p5-9b")
+    model_spec = prepared(tmp_path, profile)
     renderer = fake_renderer()
     monkeypatch.setattr(rendering, "load_training_renderer", lambda _: renderer)
     monkeypatch.setattr(worker, "load_training_renderer", lambda _: renderer)
     def model_factory(name, **_kwargs):
+        assert name == model_spec.base_model
+        assert _kwargs["revision"] == model_spec.tokenizer_revision
         model = tiny_qwen()
         model.config._name_or_path = name
         model.name_or_path = name
@@ -67,7 +70,8 @@ def staged(tmp_path, monkeypatch):
     monkeypatch.setattr(sampling_formats, "stop_sequences", lambda renderer, spec: ["<|im_end|>"])
     remote = Cloud()
     provider = aws.SageMakerProvider(session_factory=lambda _: remote)
-    settings = aws.SageMakerSFTSettings(aws=config(), max_epochs=1, batch_size=2)
+    instance = "ml.g7e.4xlarge" if profile == "qwen3p8-27b" else "ml.g6e.2xlarge"
+    settings = aws.SageMakerSFTSettings(aws=config(instance_type=instance), max_epochs=1, batch_size=2)
     plan = provider.plan(tmp_path, "sft-test", settings, replay=REPLAY)
     assert plan["evaluation"]["cases"] == 2 and plan["evaluation"]["answers_generated_in_job"] == 4
     assert plan["evaluation"]["judge_model"] == "anthropic/test-judge"
@@ -97,6 +101,7 @@ def stopping_generation(monkeypatch):
         "role": "assistant", "content": "token5", "sampling": {"format_valid": True, "stop_reason": stop_reason}})
 
 
+@pytest.mark.parametrize("staged", ["qwen3p5-9b", "qwen3p8-27b"], indirect=True)
 def test_in_job_answers_feed_the_shared_replay_without_serving(staged, monkeypatch):
     stopping_generation(monkeypatch)
     output = staged.data / "model"

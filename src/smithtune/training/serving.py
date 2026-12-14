@@ -18,7 +18,7 @@ from smithtune.providers.baseten.sampling_formats import parse_completion, stop_
 from smithtune.rendering import load_training_renderer
 from smithtune.training.contracts import verify_artifact
 from smithtune.training.inference import generate_tokens, verify_loaded_adapter
-from smithtune.training.hf_sft import report_stage
+from smithtune.training.hf_sft import load_base_model, report_stage
 
 MAX_BODY_BYTES = 6 * 1024 * 1024
 
@@ -40,7 +40,6 @@ class InferenceEngine:
         report_stage("serving_runtime")
         import torch
         from peft import PeftModel
-        from transformers import AutoModelForImageTextToText
 
         report_stage("serving_verify_artifact")
         result, spec = verify_artifact(directory)
@@ -49,10 +48,7 @@ class InferenceEngine:
         report_stage("serving_load_renderer")
         renderer = load_training_renderer(spec)
         report_stage("serving_load_base_model")
-        base = AutoModelForImageTextToText.from_pretrained(
-            spec.base_model, revision=result["base_model_revision"], trust_remote_code=False,
-            dtype=torch.float32 if device == "cpu" else torch.bfloat16, attn_implementation="sdpa",
-        ).to(device)
+        base = load_base_model(spec, device).to(device)
         report_stage("serving_load_adapter")
         model = PeftModel.from_pretrained(base, directory / "adapter", is_trainable=False).eval()
         verify_loaded_adapter(model, directory / "adapter")

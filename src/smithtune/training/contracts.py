@@ -9,17 +9,11 @@ from pathlib import Path
 from smithtune.artifacts import _json_dump, _load_json, _load_jsonl
 from smithtune.models import resolve_prepared_model
 from smithtune.providers.base import CommonSFTSettings, ModelSpec, PipelineError
-from smithtune.training.engines import HF_PEFT
+from smithtune.training.engines import HF_PEFT, QWEN_DECODER, RECIPES, resolve_recipe
 from smithtune.training.tokens import TOKEN_FILES
 
-# The engine this module's worker implements. These names predate the engine
-# profile and remain the worker's view of it.
-ENGINE = HF_PEFT
-WORKER_MODELS = dict(ENGINE.models)
-QWEN3P5_9B = WORKER_MODELS["qwen3p5-9b"]
-MODEL_REVISIONS = dict(ENGINE.weight_revisions)
-CPU_TRAINING_PROFILES = ENGINE.cpu_models
-WORKER_DEVICES = ENGINE.devices
+WORKER_MODELS = {name: recipe.model for name, recipe in RECIPES.items()}
+MODEL_REVISIONS = {name: recipe.weight_revision for name, recipe in RECIPES.items()}
 PREPARED_FILES = ("manifest.json", "train.jsonl", "validation.jsonl", "test.jsonl")
 OPTIONAL_BUNDLE_FILES = ("evaluation/cases.jsonl", "evaluation/settings.json")
 # Prompt token IDs for those cases, so a job can answer them without a formatter.
@@ -30,9 +24,9 @@ TOKEN_BUNDLE_FILES = TOKEN_FILES
 # same_engine: training and generation share one forward path. passed/failed: a
 # separate serving engine did or did not reproduce the trainer's held-out losses.
 PARITY_STATUSES = ("same_engine", "passed", "failed")
-LORA_TARGET_SETS = dict(ENGINE.lora_target_sets)
+LORA_TARGET_SETS = QWEN_DECODER.target_sets
 LORA_TARGET_MODULES = LORA_TARGET_SETS["attention"]
-LOSS_IMPLEMENTATION = ENGINE.loss
+LOSS_IMPLEMENTATION = HF_PEFT.loss
 
 
 @dataclass(frozen=True)
@@ -60,7 +54,7 @@ class WorkerSettings(CommonSFTSettings):
             raise PipelineError("validation_every_steps is not supported by the open-training worker; it validates at epoch end")
         if self.trainer_backend not in {"torch", "trl"}:
             raise PipelineError("trainer_backend must be torch or trl")
-        if self.device not in WORKER_DEVICES:
+        if self.device not in HF_PEFT.devices:
             raise PipelineError("device must be cpu or cuda:0")
         if self.lora_targets not in LORA_TARGET_SETS:
             raise PipelineError("lora_targets must be attention or all-linear")
@@ -69,7 +63,7 @@ class WorkerSettings(CommonSFTSettings):
 
 
 def model_revision(spec: ModelSpec) -> str:
-    return ENGINE.weight_revision(spec.name)
+    return resolve_recipe(spec.name).weight_revision
 
 
 def describe_sft_job(model: ModelSpec, settings: CommonSFTSettings, *, lora_rank: int,
@@ -81,6 +75,7 @@ def describe_sft_job(model: ModelSpec, settings: CommonSFTSettings, *, lora_rank
     execution settings stay outside this description.
     """
     model.validate()
+    recipe = resolve_recipe(model.name)
     settings.validate()
     if isinstance(lora_rank, bool) or not isinstance(lora_rank, int) or lora_rank < 1:
         raise PipelineError("invalid LoRA rank")
@@ -88,12 +83,12 @@ def describe_sft_job(model: ModelSpec, settings: CommonSFTSettings, *, lora_rank
         raise PipelineError("training specification requires a prepared manifest URI")
     return {
         "schema_version": 1, "method": "sft",
-        "model": asdict(model), "model_revision": model.tokenizer_revision,
+        "model": asdict(model), "model_revision": recipe.weight_revision,
         "prepared_manifest_uri": prepared_manifest_uri,
         "settings": {item.name: getattr(settings, item.name) for item in fields(CommonSFTSettings)},
         "lora_rank": lora_rank, "lora_alpha": 2 * lora_rank,
-        "target_modules": list(LORA_TARGET_SETS[getattr(settings, "lora_targets", "attention")]), "target_parameters": [],
-        "loss": LOSS_IMPLEMENTATION,
+        "target_modules": list(recipe.decoder.target_sets[getattr(settings, "lora_targets", "attention")]), "target_parameters": [],
+        "loss": recipe.engine.loss,
     }
 
 
@@ -160,8 +155,11 @@ def read_result(directory: Path) -> tuple[dict, ModelSpec]:
             or result.get("artifact_type") != "peft_lora_adapter"):
         raise PipelineError("expected a version-1 or version-2 SmithTune LoRA export")
     if result["schema_version"] == 2:
+        if not isinstance(result.get("model"), dict):
+            raise PipelineError("unsupported model artifact profile")
+        recipe = resolve_recipe(result["model"].get("name"))
         heldout, parity = result.get("heldout"), result.get("parity")
-        if (result.get("engine") != ENGINE.identity() or not isinstance(heldout, dict) or not isinstance(parity, dict)
+        if (result.get("engine") != recipe.engine.identity() or not isinstance(heldout, dict) or not isinstance(parity, dict)
                 or any(isinstance(heldout.get(name), bool) or not isinstance(heldout.get(name), (int, float))
                        or not math.isfinite(heldout[name]) for name in ("base_loss", "tuned_loss"))
                 or parity.get("status") not in PARITY_STATUSES):

@@ -18,7 +18,8 @@ import time
 
 from smithtune.artifacts import _json_dump, _load_json
 from smithtune.providers.base import ModelSpec, PipelineError
-from smithtune.training.contracts import ENGINE, EVALUATION_REQUEST_FILE, LORA_TARGET_SETS, LOSS_IMPLEMENTATION, OPTIONAL_BUNDLE_FILES, PREPARED_FILES, TOKEN_BUNDLE_FILES, describe_sft_job, load_prepared, model_revision, sha256_file, write_artifact_manifest, WorkerSettings
+from smithtune.training.engines import HF_PEFT, QWEN_DECODER, resolve_recipe
+from smithtune.training.contracts import EVALUATION_REQUEST_FILE, OPTIONAL_BUNDLE_FILES, PREPARED_FILES, TOKEN_BUNDLE_FILES, describe_sft_job, load_prepared, model_revision, sha256_file, write_artifact_manifest, WorkerSettings
 from smithtune.rendering import load_training_renderer, render_row_tokens
 
 
@@ -194,8 +195,8 @@ def read_bundle(input_dir: Path):
     if bundle["schema_version"] == 2:
         from smithtune.training.tokens import TOKEN_SPLITS, read_token_manifest
 
-        if bundle.get("engine") != ENGINE.identity():
-            raise PipelineError(f"bundle was staged for a different training engine; this worker is {ENGINE.name}")
+        if bundle.get("engine") != HF_PEFT.identity():
+            raise PipelineError(f"bundle was staged for a different training engine; this worker is {HF_PEFT.name}")
 
         tokens = read_token_manifest(input_dir / "tokens")
         if (tokens.get("prepared_sha256") != {name: files[name] for name in PREPARED_FILES}
@@ -209,26 +210,51 @@ def read_bundle(input_dir: Path):
     settings = WorkerSettings(**raw)
     settings.validate()
     spec = ModelSpec(**manifest["model"])
+    resolve_recipe(spec.name, engine=HF_PEFT.name)
     # Optional for old pilot bundles. New descriptions must match the exact
     # implemented recipe; a descriptive contract cannot silently change it.
     if "training" in bundle:
         training = bundle["training"]
-        if not isinstance(training, dict) or training != describe_sft_job(
+        if not isinstance(training, dict):
+            raise PipelineError("invalid training specification")
+        expected = describe_sft_job(
             spec, settings, lora_rank=rank, prepared_manifest_uri=training.get("prepared_manifest_uri"),
-        ):
+        )
+        # Earlier 0.8B test bundles recorded their shared 9B tokenizer revision
+        # in this field. Loading still uses only the pinned 0.8B weight revision.
+        if spec.name == "qwen3p5-0p8b-test" and training.get("model_revision") == spec.tokenizer_revision:
+            expected["model_revision"] = spec.tokenizer_revision
+        if training != expected:
             raise PipelineError("training specification does not match the worker's model/settings/LoRA recipe")
     return bundle, spec, rows, settings, rank
 
 
-def configure_lora(model, rank: int, targets: str = "attention"):
+def load_base_model(spec: ModelSpec, device: str):
+    """Share the same pinned model and architecture check for SFT and every reload."""
+    import torch
+    from transformers import AutoModelForImageTextToText
+
+    recipe = resolve_recipe(spec.name, engine=HF_PEFT.name)
+    if spec.base_model != recipe.model.base_model:
+        raise PipelineError("base model differs from the training recipe")
+    model = AutoModelForImageTextToText.from_pretrained(
+        spec.base_model, revision=recipe.weight_revision, trust_remote_code=False,
+        dtype=torch.float32 if device == "cpu" else torch.bfloat16, attn_implementation="sdpa",
+    )
+    if model.config.model_type != recipe.decoder.model_type:
+        raise PipelineError(f"expected {recipe.decoder.model_type} architecture for {spec.name}")
+    return model
+
+
+def configure_lora(model, rank: int, targets: str = "attention", *, decoder=QWEN_DECODER):
     from peft import LoraConfig, get_peft_model
 
     # Decoder-layer projections of the language model only: never the vision
     # encoder, embeddings or lm_head (the chunked loss reads the head directly).
-    suffixes = LORA_TARGET_SETS[targets]
+    suffixes = decoder.target_sets[targets]
     targets = [name for name, _ in model.named_modules()
-               if ENGINE.lora_module_scope in name and name.rsplit(".", 1)[-1] in suffixes]
-    if not targets or not any(name.endswith(ENGINE.lora_required_suffix) for name in targets):
+               if decoder.module_scope in name and name.rsplit(".", 1)[-1] in suffixes]
+    if not set(decoder.target_sets["attention"]) <= {name.rsplit(".", 1)[-1] for name in targets}:
         raise PipelineError("Qwen language decoder projections not found; refusing a different LoRA recipe")
     return get_peft_model(model, LoraConfig(
         r=rank, lora_alpha=2 * rank, lora_dropout=0.0, bias="none",
@@ -378,7 +404,7 @@ def heldout_loss(model, validation_rows: list[list[Example]], device) -> tuple[f
 def run(input_dir: Path, model_dir: Path, checkpoint_dir: Path, *, device: str | None = None,
         deadline: float | None = None) -> dict:
     import torch
-    from transformers import AutoModelForImageTextToText, set_seed
+    from transformers import set_seed
     from smithtune.training.evaluation import read_evaluation
 
     report_stage("read_bundle")
@@ -404,13 +430,11 @@ def run(input_dir: Path, model_dir: Path, checkpoint_dir: Path, *, device: str |
         train_rows = token_conversations(input_dir, "train", spec, single_pass=settings.single_pass)
         validation_rows = token_conversations(input_dir, "validation", spec, single_pass=settings.single_pass)
     report_stage("loading_model")
-    base = AutoModelForImageTextToText.from_pretrained(
-        spec.base_model, revision=model_revision(spec), dtype=torch.float32 if device == "cpu" else torch.bfloat16,
-        trust_remote_code=False, attn_implementation="sdpa",
-    )
+    base = load_base_model(spec, device)
     base.config.use_cache = False
     report_stage("configuring_lora")
-    model = configure_lora(base, rank, settings.lora_targets)
+    recipe = resolve_recipe(spec.name)
+    model = configure_lora(base, rank, settings.lora_targets, decoder=recipe.decoder)
     report_stage("moving_model")
     model = model.to(device)
     report_stage("gradient_checkpointing")
@@ -456,7 +480,7 @@ def run(input_dir: Path, model_dir: Path, checkpoint_dir: Path, *, device: str |
     base.config.save_pretrained(model_dir / "base_config")
     result.update({
         "provider": spec.provider, "schema_version": 2, "run_id": bundle["run_id"],
-        "engine": ENGINE.identity(),
+        "engine": HF_PEFT.identity(),
         "heldout": {"split": "validation", "tokens": heldout_tokens, "base_loss": base_loss,
                     "tuned_loss": result["best_validation_loss"]},
         # Training and answer generation share one forward path in this worker.
@@ -465,10 +489,10 @@ def run(input_dir: Path, model_dir: Path, checkpoint_dir: Path, *, device: str |
         "artifact_type": "peft_lora_adapter", "adapter_path": "adapter",
         "bundle": bundle, "model": _load_json(input_dir / "prepared" / "manifest.json")["model"],
         "loss_reduction": "mean_over_active_tokens_per_optimizer_group",
-        "loss_implementation": LOSS_IMPLEMENTATION,
+        "loss_implementation": recipe.engine.loss,
         "trainer_backend": settings.trainer_backend,
         "lora_targets": settings.lora_targets,
-        "lora_target_modules": list(LORA_TARGET_SETS[settings.lora_targets]), "lora_alpha": 2 * rank,
+        "lora_target_modules": list(recipe.decoder.target_sets[settings.lora_targets]), "lora_alpha": 2 * rank,
         "max_sequence_tokens": max(len(item.input_ids) for group in [*train_rows, *validation_rows] for item in group),
         "training_examples": {
             "source": "rendered_in_worker" if bundle["schema_version"] == 1 else "token_files",
@@ -511,17 +535,13 @@ def evaluate_export(input_dir: Path, model_dir: Path, checkpoint_dir: Path, spec
             torch.cuda.empty_cache()
         report_stage("evaluation_reload_export")
         from peft import PeftModel
-        from transformers import AutoModelForImageTextToText
         from smithtune.training.inference import verify_loaded_adapter
 
         adapter_dir = adapter_dir or (model_dir / "adapter")
         # Bundled requests carry prompt token IDs; only older bundles are rendered and parsed here.
         requests = read_requests(input_dir, bundle or {}, cases, settings)
         renderer = load_training_renderer(spec) if requests is None else None
-        base = AutoModelForImageTextToText.from_pretrained(
-            spec.base_model, revision=model_revision(spec), trust_remote_code=False,
-            dtype=torch.float32 if device == "cpu" else torch.bfloat16, attn_implementation="sdpa",
-        ).to(device)
+        base = load_base_model(spec, device).to(device)
         model = PeftModel.from_pretrained(base, adapter_dir, is_trainable=False).eval()
         verify_loaded_adapter(model, adapter_dir)
         report_stage("evaluation_generation")

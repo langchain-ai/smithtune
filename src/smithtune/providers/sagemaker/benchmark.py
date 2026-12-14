@@ -18,7 +18,9 @@ from smithtune.artifacts import _json_dump, _load_json
 from smithtune.providers.base import PipelineError
 from smithtune.providers.sagemaker import sha256_file
 from smithtune.training.contracts import LOSS_IMPLEMENTATION, TOKEN_BUNDLE_FILES, model_revision
+from smithtune.training.engines import resolve_recipe
 from smithtune.training.hf_sft import (
+    load_base_model,
     _loss, configure_lora, enable_chunked_loss, failure_diagnostics, gpu_diagnostics, read_bundle,
     render_conversations, report_stage,
 )
@@ -184,7 +186,7 @@ def run_probes(model, cases, settings, *, device, max_seconds=450, on_progress=N
 
 def run(input_dir: Path, model_dir: Path, *, device="cuda:0"):
     import torch
-    from transformers import AutoModelForImageTextToText, set_seed
+    from transformers import set_seed
 
     report_stage("verify_benchmark_inputs")
     metadata, bundle, spec, settings, rank = read_cases(input_dir)
@@ -195,17 +197,14 @@ def run(input_dir: Path, model_dir: Path, *, device="cuda:0"):
     cases = render_cases(input_dir, metadata, spec, renderer)
     set_seed(settings.seed)
     report_stage("loading_model")
-    base = AutoModelForImageTextToText.from_pretrained(
-        spec.base_model, revision=model_revision(spec), trust_remote_code=False,
-        dtype=torch.float32 if device == "cpu" else torch.bfloat16, attn_implementation="sdpa",
-    )
+    base = load_base_model(spec, device)
     base.config.use_cache = False
-    model = configure_lora(base, rank, settings.lora_targets).to(device)
+    model = configure_lora(base, rank, settings.lora_targets, decoder=resolve_recipe(spec.name).decoder).to(device)
     enable_chunked_loss(model)
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     model_dir.mkdir(parents=True, exist_ok=True)
     result = {"schema_version": 1, "operation": "synthetic_context_benchmark", "synthetic_only": True,
-              "base_model": spec.base_model, "base_model_revision": spec.tokenizer_revision,
+              "base_model": spec.base_model, "base_model_revision": model_revision(spec),
               "template_sha256": spec.template_sha256, "source_bundle": bundle,
               "input_manifest_sha256": sha256_file(input_dir / "benchmark.json"),
               "runtime": gpu_diagnostics(), "lora_rank": rank, "learning_rate": settings.learning_rate,
