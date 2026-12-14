@@ -39,7 +39,8 @@ Both worker backends use TRL's chunked next-token loss through its
 `tests/test_open_training_loss.py` when bumping it). Worker model profiles and
 their pinned weight revisions live in `training/engines.py`. The resolver selects a recipe
 by model and checks an optional engine pin. Update the matching worker and run
-the offline AWS suite for any new recipe. The `qwen3p5-0p8b-test` profile shares the 9B tokenizer
+the offline AWS suite for any new recipe. Run `SMITHTUNE_TOKENIZER_TESTS=1 uv run --no-sync pytest tests/test_sagemaker_lfm.py`
+to check native LiquidAI tool-call round trips with the pinned assets. The `qwen3p5-0p8b-test` profile shares the 9B tokenizer
 and exists only so the pipeline can run on CPU instances.
 
 Install `--extra aws --extra aws-training` alongside `--extra test` to run the

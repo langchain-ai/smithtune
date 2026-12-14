@@ -1,4 +1,4 @@
-"""Parse completions from the pinned Baseten training tokenizer formats.
+"""Parse completions from the pinned Baseten and SageMaker tokenizer formats.
 
 Qwen3.8/Qwen3.5 and GLM use their official chat templates. Kimi K3 uses
 encoding_k3.py's typed XTML format; its control tokens are structural only
@@ -25,6 +25,7 @@ PARSING_VERSION = "smithtune-baseten-replay-v1"
 
 _STOPS = {
     "hf_assistant": ("<|im_end|>",),
+    "hf_lfm2": ("<|im_end|>",),
     "hf_prefix_qwen3_5": ("<|im_end|>",),
     "hf_prefix_glm53_flash": ("<|user|>", "<|observation|>"),
     "hf_prefix_kimi_k3": ("<|close|>message<|sep|>",),
@@ -287,7 +288,7 @@ def _kimi_parse(tokenizer, tokens: list[int]) -> tuple[str, str, list[dict]]:
 def parse_completion(renderer, model, tokens: list[int], stop_reason: str, tools=None) -> dict[str, Any]:
     """Return evaluator-compatible assistant output, retaining malformed raw text.
 
-    The selected official generation prompts all open the reasoning channel.
+    LiquidAI emits plain text or bracketed calls. Qwen and GLM open a reasoning channel.
     Incomplete reasoning, malformed tools, and length-limited output are invalid.
     """
     stops = stop_sequences(renderer, model)
@@ -298,7 +299,11 @@ def parse_completion(renderer, model, tokens: list[int], stop_reason: str, tools
     candidate["sampling"] = sampling
     parse_tokens, ending = _without_stop(tokenizer, tokens, stops, stop_reason == "stop")
     try:
-        if model.renderer == "hf_prefix_kimi_k3":
+        if model.renderer == "hf_lfm2":
+            from smithtune.training.lfm import parse_response
+
+            reasoning, content, calls = parse_response(tokenizer.decode(parse_tokens, skip_special_tokens=False))
+        elif model.renderer == "hf_prefix_kimi_k3":
             reasoning, content, calls = _kimi_parse(tokenizer, parse_tokens)
         else:
             text = tokenizer.decode(parse_tokens, skip_special_tokens=False)

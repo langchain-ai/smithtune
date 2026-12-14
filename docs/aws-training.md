@@ -1,7 +1,7 @@
 # Experimental SageMaker custom training
 
 This prototype adds customer-account SageMaker Training Jobs to SmithTune. It
-trains **text and tool trajectories with LoRA on one GPU**. Qwen3.5-9B has
+trains **text and tool trajectories with LoRA on one GPU or selected CPU profiles**. Qwen3.5-9B has
 completed synthetic AWS runs. Qwen3.8-27B has offline tests only. Production
 training and 128K contexts still need validation. The model registry's context ceiling is not a tested GPU memory
 guarantee.
@@ -108,7 +108,7 @@ when testing an existing export separately.
   configurations and endpoints, list their tags, and invoke endpoints. Hosting
   also checks the image with ECR `DescribeImages`. GPU quota and capacity are
   separate from training quota/capacity.
-- A customer S3 bucket, a versioned ECR training image, GPU job quota and actual
+- A customer S3 bucket, a versioned ECR training image, training job quota and actual
   regional capacity. This prototype does not create IAM roles, buckets or ECR
   repositories. Studio is not required.
 - Public Hugging Face access from the container to download the pinned weights
@@ -181,6 +181,51 @@ the same flags on `train` and follow the collection and evaluation steps below.
 Check finite losses, adapter reload, tool parsing and paired answers before
 trying longer contexts. No endpoint is required.
 
+### Smaller models on CPU or GPU
+
+The two pinned LiquidAI checkpoints use the same token bundle, loss, adapter
+export and replay workflow. Build a fresh image including these profiles before
+submitting. An older Qwen-only image cannot load them.
+
+| Model alias | Hugging Face checkpoint | Device choices |
+| --- | --- | --- |
+| `lfm2p5-350m` | `LiquidAI/LFM2.5-350M` | CPU or one GPU |
+| `lfm2p5-1p2b-instruct` | `LiquidAI/LFM2.5-1.2B-Instruct` | CPU or one GPU |
+
+Use different data and run directories for each alias. To preview the smaller
+model, copy the example config into `aws-cpu.json`, choose an explicit CPU type
+such as `ml.m5.2xlarge`, and check the hourly rate and runtime budget.
+
+```bash
+smithtune prepare --provider sagemaker --model lfm2p5-350m \
+  --workspace-id "$workspace_id" --dataset-id "$dataset_id" \
+  --data-dir ./data/aws-lfm350 --max-seq-len 4096
+smithtune plan --provider sagemaker --data-dir ./data/aws-lfm350 \
+  --aws-config ./aws-cpu.json --max-epochs 1 --batch-size 4 \
+  --evaluate --max-points-per-trajectory 1 --max-output-tokens 64
+```
+
+The instance type determines the device. CPU training uses float32 and GPU
+training uses BF16. Start with short conversations and inspect actual lengths
+and step counts. The tokenizer ceiling of 128,000 tokens provides no memory or
+throughput guarantee. The default reasoning policy is `omit`. These profiles
+use native generation masks and a plain assistant prompt. Replay parses
+bracketed tool calls with identifier names and literal keyword arguments.
+The native template puts any assistant prose before the call list. Extra
+text after the call list fails the format check. Preparation rejects targets
+whose tool names or arguments cannot be recovered from the rendered tokens.
+Malformed completions stay visible as failed format checks. Generated calls
+are never executed.
+
+Both profiles completed a local CPU check with their pinned weights on 24
+synthetic inventory conversations. One epoch trained 45 targets across 18
+training conversations with five optimizer updates. The worker verified each
+export, reloaded the adapter and generated paired responses on two held-out
+tool prompts. Both adapters reproduced the tool name and arguments twice.
+The 1.2B base responses also chose the correct tools but appended text after
+the calls. This small check establishes pipeline behavior only. Live SageMaker
+execution, long inputs and representative task quality still need validation.
+
 ### Pipeline tests on CPU instances
 
 The `qwen3p5-0p8b-test` profile uses the pinned Qwen3.5-9B tokenizer, chat
@@ -189,8 +234,8 @@ whole job lifecycle (staging, submission, training, export, collection) can be
 exercised on a CPU instance for cents. Prepare with
 `--model qwen3p5-0p8b-test` and set `instance_type` to an `ml.m*`, `ml.c*` or
 `ml.r*` type (for example `ml.m5.2xlarge`); the planner then runs the worker on
-`cpu`. CPU types are rejected for every other profile, instance preferences
-must be all-CPU or all-GPU, and nothing measured on CPU transfers to GPU runs.
+`cpu`. CPU types are also available for the two LiquidAI profiles. Qwen 9B
+and 27B require a GPU. Keep instance preferences all-CPU or all-GPU.
 `ml.t*` burstable types are not accepted.
 
 The instance above passed the short synthetic smoke; it is **not a long-context
@@ -385,7 +430,8 @@ Fireworks/Baseten's private optimizers has not been measured.
 
 `--aws-lora-targets` chooses the adapted modules inside the language model's
 decoder layers: `attention` (q/k/v/o, the default) or `all-linear` (adds the
-linear-attention projections and the MLP). The vision encoder, embeddings and
+linear-attention projections on Qwen or short-convolution projections on LFM2,
+plus the MLP). The vision encoder, embeddings and
 `lm_head` are never adapted. Changing targets changes memory and what is
 learned, so repeat measurements after changing them.
 

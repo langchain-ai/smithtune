@@ -30,6 +30,7 @@ from smithtune.providers.fireworks.provider import (
     SFTSettings as FireworksSFTSettings,
 )
 from smithtune.providers.sagemaker import MODEL_SPECS as SAGEMAKER_MODEL_SPECS, SageMakerProvider
+from smithtune.training.engines import resolve_recipe
 from smithtune.providers.tinker.provider import MODEL_SPECS as TINKER_MODEL_SPECS, TinkerRuntimeError
 from smithtune.providers.base import CommonSFTSettings, ModelOptions, PipelineError, TrainingOptions
 from smithtune.providers import PROVIDERS, get_provider
@@ -361,7 +362,7 @@ def _parser() -> argparse.ArgumentParser:
         sagemaker_group.add_argument("--aws-config", type=Path, help="SageMaker job configuration JSON; see docs/aws-training.md")
         sagemaker_group.add_argument("--aws-engine", choices=("auto", "hf-peft"), help="Resolve the model's training engine (default: auto) or require hf-peft")
         sagemaker_group.add_argument("--aws-trainer", choices=("trl", "torch"), help="SageMaker worker backend (default: trl; torch is the reference loop used by parity tests)")
-        sagemaker_group.add_argument("--aws-lora-targets", choices=("attention", "all-linear"), help="LoRA modules in the language model: attention q/k/v/o (default) or every decoder-layer linear projection")
+        sagemaker_group.add_argument("--aws-lora-targets", choices=("attention", "all-linear"), help="LoRA modules in the language model: attention query, key, value and output (default) or every decoder-layer linear projection")
         sagemaker_group.add_argument("--aws-rendering", choices=("single-pass", "per-target"), help="SageMaker training examples: single-pass trains a conversation once when its per-target examples are exact prefixes of one another (default); per-target keeps one example per assistant target")
         sagemaker_group.add_argument("--aws-max-cases", type=int, help="guard on replay cases answered inside the job with --evaluate (default: 50)")
     aws = sub.add_parser("aws", help="experimental SageMaker job, artifact and endpoint lifecycle")
@@ -791,7 +792,11 @@ def main(argv: list[str] | None = None) -> None:
                         "alias": alias,
                         "model_id": model.base_model,
                         "training_context_limit": model.training_context_limit,
-                        **({"experimental": True, "hardware_validated": False} if provider == "sagemaker" else {}),
+                        **({
+                            "experimental": True, "hardware_validated": False,
+                            "engine": resolve_recipe(alias).engine.name,
+                            "cpu_supported": resolve_recipe(alias).allow_cpu,
+                        } if provider == "sagemaker" else {}),
                     }
                     for provider, specs in sorted(profiles.items())
                     if args.provider is None or args.provider == provider

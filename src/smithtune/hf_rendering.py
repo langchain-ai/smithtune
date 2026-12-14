@@ -50,7 +50,7 @@ def load_tokenizer(model: ModelSpec) -> Any:
 
 
 def validate_hf_model(model: ModelSpec) -> None:
-    if model.renderer != HF_RENDERER:
+    if model.renderer != HF_RENDERER and not (model.provider == "sagemaker" and model.renderer == "hf_lfm2"):
         raise PipelineError(
             f"Baseten renderer {model.renderer} is not supported by the native HF path; "
             "prepare again with a supported Baseten model"
@@ -68,6 +68,7 @@ class HFRenderer:
     def __init__(self, model: ModelSpec, tokenizer: Any) -> None:
         validate_hf_model(model)
         self.tokenizer = tokenizer
+        self.lfm = model.renderer == "hf_lfm2"
         try:
             self.template = tokenizer.get_chat_template()
         except (AttributeError, ValueError) as exc:
@@ -137,6 +138,13 @@ class HFRenderer:
             masks = [0] * len(prefix) + masks[len(prefix):]
             if not any(masks):
                 raise PipelineError("final assistant target has no loss tokens")
+            if self.lfm:
+                from smithtune.training.lfm import validate_target
+
+                start = masks.index(1)
+                if tokens[:start] != self.prompt_tokens(messages[:-1], tools):
+                    raise PipelineError("LiquidAI assistant mask differs from its replay prompt")
+                validate_target(self.tokenizer, tokens[start:], normalized[-1])
         return [TokenDatum(tokens, [float(mask) for mask in masks])]
 
     def prompt_tokens(self, messages: list[dict[str, Any]], tools: Any = None) -> list[int]:

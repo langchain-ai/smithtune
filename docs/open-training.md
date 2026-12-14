@@ -40,6 +40,15 @@ prepared provider identity. Vertex still needs its own staging, IAM, submission,
 monitoring, collection and provider validation. Agree on that shared contract
 and ownership with Jake before merging either implementation.
 
+## Decoder selection
+
+The model recipe selects the pinned revision, decoder and LoRA target set.
+Qwen uses the Transformers image-text loader in text-only mode. LiquidAI
+LFM2.5 uses the causal language model loader. Its attention and convolution
+blocks both have an `out_proj`, so the attention recipe matches qualified
+`self_attn` paths. The same loader checks the model type during training and
+adapter reload. Both families can use the TRL and reference Torch loops.
+
 ## What the trainer does
 
 Transformers runs the model: token IDs go in and next-token predictions come

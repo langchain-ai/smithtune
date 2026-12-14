@@ -189,7 +189,7 @@ class SageMakerProvider:
         manifest, rows = load_prepared(data_dir)
         recipe = resolve_recipe(manifest["model"]["name"], engine=settings.engine)
         if settings.device == "cpu" and not recipe.allow_cpu:
-            raise PipelineError("CPU instance types are allowed only for the qwen3p5-0p8b-test pipeline profile; choose GPU instance types")
+            raise PipelineError("CPU instance types are allowed only for LiquidAI LFM2.5 and qwen3p5-0p8b-test; choose a GPU for this model")
         if settings.device not in recipe.engine.devices or settings.aws.instance_count > recipe.engine.max_instances:
             raise PipelineError(f"unsupported device or instance count for {recipe.engine.name}")
         for instance in settings.aws.instance_rates():
@@ -247,7 +247,7 @@ class SageMakerProvider:
             },
             "warnings": [
                 *([f"{recipe.model.base_model} full-size GPU training and replay are unverified. "
-                   "Start with a short context on a high-memory GPU."]
+                   "Start with a short context and measure peak GPU memory."]
                   if settings.device != "cpu" and not recipe.gpu_tested else []),
                 *([f"A warm pool keeps the instance, and its billing, for up to {settings.aws.keep_alive_seconds} seconds after the job "
                    "ends. Run smithtune aws stop --confirm once the job has ended to release it sooner."]
@@ -256,7 +256,7 @@ class SageMakerProvider:
                    "the worker stops starting epochs it cannot finish before then."] if settings.aws.training_plan_arn else []),
                 *([f"Only {steps_per_epoch} optimizer step(s) per epoch: --batch-size {settings.batch_size} counts sequences and "
                    f"there are {units} training sequences. Lower --batch-size for more updates."] if steps_per_epoch < 10 else []),
-                *(["CPU training exercises the pipeline with the 0.8B test profile only; its timings and memory say nothing about GPU runs."]
+                *(["CPU training uses float32. Check host RAM and runtime, especially for long sequences."]
                   if settings.device == "cpu" else []),
                 "Single-process worker; GPU jobs use one GPU. Validate the required model, context length and hardware.",
                 "Model context is a formatting ceiling, not a memory/throughput guarantee. No truncation is allowed.",

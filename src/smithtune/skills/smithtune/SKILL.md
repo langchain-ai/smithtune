@@ -102,7 +102,9 @@ source trajectory exactly; otherwise it rejects those examples.
 For `--provider sagemaker`, use the AWS guide shipped with the checkout
 (`docs/aws-training.md`). Use a separate preparation directory and explicit
 `--max-seq-len`. Start with `qwen3p5-9b`. Treat `qwen3p8-27b` as an unverified
-GPU pilot. Check the AWS account, execution role, S3 prefix and image digest.
+GPU pilot. For smaller CPU or single-GPU jobs, choose `lfm2p5-350m` or
+`lfm2p5-1p2b-instruct`. Verify the image includes the selected model. Check
+the AWS account, execution role, S3 prefix and image digest.
 Use `--aws-config` on plan and train. The model selects the engine automatically.
 Review the instance choices, queue and runtime limits, cost and replay size
 before paid submission. Training returns a job receipt. Use `aws status`,

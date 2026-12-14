@@ -232,12 +232,13 @@ def read_bundle(input_dir: Path):
 def load_base_model(spec: ModelSpec, device: str):
     """Share the same pinned model and architecture check for SFT and every reload."""
     import torch
-    from transformers import AutoModelForImageTextToText
+    from transformers import AutoModelForCausalLM, AutoModelForImageTextToText
 
     recipe = resolve_recipe(spec.name, engine=HF_PEFT.name)
     if spec.base_model != recipe.model.base_model:
         raise PipelineError("base model differs from the training recipe")
-    model = AutoModelForImageTextToText.from_pretrained(
+    loader = AutoModelForCausalLM if recipe.decoder.causal_lm else AutoModelForImageTextToText
+    model = loader.from_pretrained(
         spec.base_model, revision=recipe.weight_revision, trust_remote_code=False,
         dtype=torch.float32 if device == "cpu" else torch.bfloat16, attn_implementation="sdpa",
     )
@@ -252,10 +253,11 @@ def configure_lora(model, rank: int, targets: str = "attention", *, decoder=QWEN
     # Decoder-layer projections of the language model only: never the vision
     # encoder, embeddings or lm_head (the chunked loss reads the head directly).
     suffixes = decoder.target_sets[targets]
+    endings = tuple("." + suffix for suffix in suffixes)
     targets = [name for name, _ in model.named_modules()
-               if decoder.module_scope in name and name.rsplit(".", 1)[-1] in suffixes]
-    if not set(decoder.target_sets["attention"]) <= {name.rsplit(".", 1)[-1] for name in targets}:
-        raise PipelineError("Qwen language decoder projections not found; refusing a different LoRA recipe")
+               if decoder.module_scope in name and name.endswith(endings)]
+    if not all(any(name.endswith("." + suffix) for name in targets) for suffix in decoder.target_sets["attention"]):
+        raise PipelineError(f"{decoder.model_type} decoder projections missing for the requested LoRA recipe")
     return get_peft_model(model, LoraConfig(
         r=rank, lora_alpha=2 * rank, lora_dropout=0.0, bias="none",
         task_type="CAUSAL_LM", target_modules=targets,
@@ -274,7 +276,7 @@ def enable_chunked_loss(model) -> None:
     target = model.get_base_model() if hasattr(model, "get_base_model") else model
     if getattr(target, "_smithtune_chunked_loss", False):
         return
-    _patch_chunked_ce_lm_head(target, chunk_size=_CHUNKED_LM_HEAD_CHUNK_SIZE, is_vlm=True)
+    _patch_chunked_ce_lm_head(target, chunk_size=_CHUNKED_LM_HEAD_CHUNK_SIZE, is_vlm=hasattr(target.config, "vision_config"))
     target._smithtune_chunked_loss = True
 
 

@@ -340,8 +340,14 @@ def test_cli_wires_aws_settings_and_rejects_unsupported_operations(tmp_path, cap
             cli._settings_from_args(args)
     cli.main(["models", "list", "--provider", "sagemaker"])
     listed = json.loads(capsys.readouterr().out)["models"]
-    assert {model["alias"] for model in listed} == {"qwen3p5-9b", "qwen3p5-0p8b-test", "qwen3p8-27b"}
+    assert {model["alias"] for model in listed} == {
+        "qwen3p5-9b", "qwen3p5-0p8b-test", "qwen3p8-27b", "lfm2p5-350m", "lfm2p5-1p2b-instruct",
+    }
     assert all(model["experimental"] and not model["hardware_validated"] for model in listed)
+    assert all(model["engine"] == "hf-peft" for model in listed)
+    assert {model["alias"] for model in listed if model["cpu_supported"]} == {
+        "lfm2p5-350m", "lfm2p5-1p2b-instruct", "qwen3p5-0p8b-test",
+    }
     with pytest.raises(SystemExit):
         cli.main(["undeploy", "--provider", "sagemaker", "--confirm"])
     assert "SageMaker endpoints" in capsys.readouterr().err
@@ -403,7 +409,7 @@ def test_worker_rejects_truncation_empty_targets_and_invalid_masks(tokens, weigh
         as_example(SimpleNamespace(token_ids=tokens, token_weights=weights), limit)
 
 
-def test_cpu_instances_are_allowed_only_for_the_pipeline_test_profile(tmp_path):
+def test_cpu_instances_are_restricted_by_recipe(tmp_path):
     from smithtune.training.contracts import model_revision
     cpu = config(instance_type="ml.m5.xlarge", hourly_rate_usd=0.23)
     provider = aws.SageMakerProvider(session_factory=lambda _: pytest.fail("planning contacted AWS"))
@@ -552,10 +558,14 @@ def test_engine_profile_drives_models_targets_and_bundle_identity(tmp_path):
     from smithtune.training.engines import HF_PEFT, RECIPES, resolve_recipe
 
     assert HF_PEFT.identity() == {"name": "hf-peft", "contract": 2} and HF_PEFT.max_instances == 1
-    assert set(aws.MODEL_SPECS) == set(RECIPES) == {"qwen3p5-9b", "qwen3p5-0p8b-test", "qwen3p8-27b"}
+    assert set(aws.MODEL_SPECS) == set(RECIPES) == {
+        "qwen3p5-9b", "qwen3p5-0p8b-test", "qwen3p8-27b", "lfm2p5-350m", "lfm2p5-1p2b-instruct",
+    }
     assert all(spec.provider == "sagemaker" for spec in aws.MODEL_SPECS.values())
     assert all(resolve_recipe(name).engine == HF_PEFT for name in RECIPES)
-    assert {name for name, recipe in RECIPES.items() if recipe.allow_cpu} == {"qwen3p5-0p8b-test"}
+    assert {name for name, recipe in RECIPES.items() if recipe.allow_cpu} == {
+        "qwen3p5-0p8b-test", "lfm2p5-350m", "lfm2p5-1p2b-instruct",
+    }
     with pytest.raises(PipelineError, match="unsupported open-training worker profile"):
         resolve_recipe("glm-5p3-flash")
     prepared(tmp_path)

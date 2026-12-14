@@ -31,13 +31,14 @@ HF_PEFT = EngineProfile(
 class DecoderProfile:
     model_type: str
     module_scope: str
+    causal_lm: bool
     target_sets: Mapping[str, tuple[str, ...]]
 
 
 # Both pinned checkpoints use Qwen3_5ForConditionalGeneration. Never adapt the
 # vision encoder or lm_head: chunked loss reads the head's weight directly.
 QWEN_DECODER = DecoderProfile(
-    model_type="qwen3_5", module_scope=".language_model.layers.",
+    model_type="qwen3_5", module_scope=".language_model.layers.", causal_lm=False,
     target_sets=MappingProxyType({
         "attention": ("q_proj", "k_proj", "v_proj", "o_proj"),
         "all-linear": ("q_proj", "k_proj", "v_proj", "o_proj", "in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a",
@@ -58,10 +59,36 @@ class TrainingRecipe:
     gpu_tested: bool = False
 
 
+# LFM2 has both attention and short-convolution out_proj modules. Qualify
+# the suffixes so the default attention recipe never adapts the convolution.
+_LFM_ATTENTION = tuple(f"self_attn.{name}_proj" for name in ("q", "k", "v", "out"))
+LFM_DECODER = DecoderProfile(
+    model_type="lfm2", module_scope="model.layers.", causal_lm=True,
+    target_sets=MappingProxyType({
+        "attention": _LFM_ATTENTION,
+        "all-linear": (
+            *_LFM_ATTENTION, "conv.in_proj", "conv.out_proj", "feed_forward.w1", "feed_forward.w2", "feed_forward.w3",
+        ),
+    }),
+)
+
+
+def _liquid(name: str, repository: str, revision: str) -> TrainingRecipe:
+    model = ModelSpec(
+        name=name, provider="sagemaker", base_model=repository, tokenizer_model=repository,
+        tokenizer_revision=revision, renderer="hf_lfm2", requires_tool_declarations=True,
+        max_seq_len=128_000, trainer_max_seq_len=128_000,
+    )
+    return TrainingRecipe(model, revision, HF_PEFT, LFM_DECODER, allow_cpu=True)
+
+
 _NINE = BASETEN_MODELS["qwen3p5-9b"]
 _LARGE = BASETEN_MODELS["qwen3p8-27b"]
 _SMALL = replace(_NINE, name="qwen3p5-0p8b-test", base_model="Qwen/Qwen3.5-0.8B")
 RECIPES = MappingProxyType({
+    "lfm2p5-350m": _liquid("lfm2p5-350m", "LiquidAI/LFM2.5-350M", "9921cd4d82c0e3986887aa4b376f9446729ef8a3"),
+    "lfm2p5-1p2b-instruct": _liquid("lfm2p5-1p2b-instruct", "LiquidAI/LFM2.5-1.2B-Instruct",
+                                    "b9d816ab510f9a28dca37cb182e9da8b0226e13c"),
     _NINE.name: TrainingRecipe(_NINE, _NINE.tokenizer_revision, HF_PEFT, QWEN_DECODER, gpu_tested=True),
     _LARGE.name: TrainingRecipe(_LARGE, _LARGE.tokenizer_revision, HF_PEFT, QWEN_DECODER, bf16_weight_gib=50.95),
     # The pipeline test shares the 9B tokenizer, but loads different weights.
