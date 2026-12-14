@@ -38,8 +38,10 @@ jobs also resumed saved answers. Capacity remains unpredictable despite these
 successful allocations. The CPU regression also verified tool-aware saved-answer
 lookup through collection, judging and LangSmith publication.
 
-A temporary Qwen3.5-9B endpoint on `ml.g7.2xlarge` served one tool request
-with both base and tuned variants and was deleted successfully. Use
+Qwen3.5-9B and Ministral 3 3B Instruct each passed a temporary endpoint
+test on `ml.g7.2xlarge`. Each endpoint served one synthetic inventory prompt
+with both the base model and the tuned adapter. The CLI deleted both
+endpoints after inference. Use
 `smithtune aws` for the [experimental endpoint lifecycle](#collect-host-and-remove-an-endpoint).
 Production quality, sustained serving load, long-context training, cross-job
 training resume, Spot recovery and distributed training still need validation.
@@ -266,8 +268,11 @@ Ministral reproduced all three text references. Llama reported both counts
 correctly but answered one stock sufficiency question incorrectly. These
 small checks establish pipeline behavior. They do not establish general
 quality or memory requirements at longer contexts. Both adapters passed
-local HTTP checks and offline deployment planning. Neither has been tested
-on a hosted endpoint.
+local HTTP checks and offline deployment planning. On a live SageMaker
+endpoint, both the base and tuned Ministral variants returned the expected
+tool name and arguments. After cleanup, separate AWS lookups confirmed that
+the endpoint, endpoint configuration and hosting model were gone. Llama 3.2
+1B still needs a hosted endpoint test.
 
 ### Pipeline tests on CPU instances
 
@@ -620,9 +625,9 @@ Create `aws-endpoint.json` with a real image digest and **current hosting rate**
 ```
 
 The rate is illustrative. Check current pricing before deployment. L4 passed
-a short reload job. The Qwen endpoint check used one short prompt on G7.
-Real 4K workloads remain unvalidated. The updated image understands
-SageMaker's `train` and `serve` entrypoints; old training-only images cannot serve.
+a short reload job. Both G7 endpoint tests used short prompts. Serving real
+4K workloads remains unvalidated. Use an image that supports SageMaker's
+`train` and `serve` entrypoints and includes the selected model profile.
 Hosting loads the pinned base model plus the exported adapter. The image currently
 needs outbound Hugging Face access, even with VPC settings. This is not yet a fully
 isolated deployment. No model weights are embedded in the image.
