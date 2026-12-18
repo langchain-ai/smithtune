@@ -2,12 +2,18 @@
 
 import os
 
+from smithtune import get_version
 from smithtune.providers.base import PipelineError
 
 
 # Smithtune sends no Loops scope, so Baseten chooses where trainers and samplers
 # run, which can be serverless capacity.
 CAPACITY = "baseten_default"
+
+
+def client_info() -> str:
+    """Name smithtune and its version in the User-Agent of every Loops request."""
+    return f"smithtune/{get_version()}"
 
 
 def require_api_key(*, message: str = "BASETEN_API_KEY is not set") -> str:

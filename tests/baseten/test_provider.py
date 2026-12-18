@@ -13,7 +13,7 @@ import urllib.parse
 
 import pytest
 
-from smithtune import dataset
+from smithtune import dataset, get_version
 from smithtune.providers.baseten import CAPACITY, provider as baseten
 from smithtune.providers.base import CommonSFTSettings, ModelOptions, ModelSpec, PipelineError, TrainingOptions
 
@@ -963,7 +963,9 @@ def test_train_runs_forward_only_validation_selects_the_best_checkpoint_and_clea
     ]
     assert trainer.closed is True
     assert management.deactivated == ["baseten-run-1"]
-    assert service.service_client_calls == [{"availability_model": "dedicated"}]
+    assert service.service_client_calls == [
+        {"availability_model": "dedicated", "client_info": f"smithtune/{get_version()}"}
+    ]
     assert service.create_calls == [
         {
             "base_model": "Qwen/Qwen3.8-27B",

@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.12.*"
 resolution-markers = [
     "sys_platform == 'win32'",
@@ -190,42 +190,45 @@ wheels = [
 
 [[package]]
 name = "baseten"
-version = "0.11.0"
+version = "0.15.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/40/b3/17b558da9fc5cdb9da879e4fd5ce636bf9ad63a45b451c84e548755a812b/baseten-0.11.0.tar.gz", hash = "sha256:ad38641389ae0cc0274d52c4c26fc8ca8ae09799bb06ce38fad647c64eec7225", size = 287077, upload-time = "2026-09-17T15:53:46.016Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/30/cb/5780acc86c84aaa9c17752d4ac0e9d81830710259f6849f0fc54dd0294bf/baseten-0.15.0.tar.gz", hash = "sha256:ba6d656cbbf56a202c696c8d13e9de975bbc3742bc00ab8ab75920aacd5418af", size = 633959, upload-time = "2026-12-03T16:13:42.866Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/24/f2/90f9d5cd9f417fb56bbcfbcc1ab94d3e2fb2ac63d92fca3a4ccd0510f2b8/baseten-0.11.0-py3-none-any.whl", hash = "sha256:d13d8426bc10a2953c8df2788a6d8f6ea8fb8ea5fd2fe5961c2ad621ff6d95ba", size = 99188, upload-time = "2026-09-17T15:53:44.634Z" },
+    { url = "https://files.pythonhosted.org/packages/d6/a8/f54b34eb395b6bd233e653f6f91f18e8ed3b2199270665e0fdcc21870fe4/baseten-0.15.0-py3-none-any.whl", hash = "sha256:080f84c244224a47540e3eba7ed38a0d3fb923fe1c01da4b9783e5b93dab0915", size = 272694, upload-time = "2026-12-03T16:13:41.303Z" },
 ]
 
 [[package]]
 name = "baseten-bdn"
-version = "0.1.2"
+version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "backports-zstd" },
     { name = "baseten" },
     { name = "blake3" },
     { name = "certifi" },
+    { name = "h11" },
     { name = "httpx" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/26/43/0593426406a707765589ac524b7d40a0a93fb7645c09a18d98a00cbcb7e0/baseten_bdn-0.1.2.tar.gz", hash = "sha256:46230fc7d14b3daf54305081bd01f57edbab9f236c07c6668b2176900be4ed04", size = 82622, upload-time = "2026-10-21T17:18:10.316Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/12/48/e16b7db987411f21f459d979e02348830e1ce0dd78c9bb794d412e6e7ec7/baseten_bdn-0.3.0.tar.gz", hash = "sha256:ebd54112d48b8b718baa92f54dce13993d476df13be507cdbf2a21cbbd8121db", size = 197273, upload-time = "2026-12-15T21:53:53.439Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7d/6e/966ff6922df25938597c8d99994189d98ea8a9ebb42541ca9e244a9110f3/baseten_bdn-0.1.2-py3-none-any.whl", hash = "sha256:41b824d7eba8cd55d4bd38531d2a7d668f7e1322f72fb2cf5dab004cda7980cf", size = 37269, upload-time = "2026-10-21T17:18:09.014Z" },
+    { url = "https://files.pythonhosted.org/packages/23/6d/1b5aee20d83e05291c49db15961cd439d0acbb37b977104608176b6221f7/baseten_bdn-0.3.0-py3-none-any.whl", hash = "sha256:f2713eb2725e8bbffd2e86647c76fbbd74ee5d499b271cc7f8c1eb86785fb377", size = 97669, upload-time = "2026-12-15T21:53:52.324Z" },
 ]
 
 [[package]]
 name = "baseten-loops"
-version = "0.33.0"
+version = "0.39.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "baseten" },
     { name = "baseten-bdn" },
+    { name = "baseten-loops-wire-types" },
     { name = "datasets" },
-    { name = "httpx", extra = ["http2"] },
+    { name = "httpx2", extra = ["http2"] },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-instrumentation-httpx" },
     { name = "opentelemetry-sdk" },
@@ -235,9 +238,24 @@ dependencies = [
     { name = "transformers" },
     { name = "wandb" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/32/49/1383a77746dc2b9e06cc017f7fa0d2c8d48694db76ebb325d6d332f3e036/baseten_loops-0.33.0.tar.gz", hash = "sha256:d6eab2f7a4c02ff5c57d3d6355e78eeaa6d45b0b0f81710b2ff70faf99a492bf", size = 394205, upload-time = "2026-11-04T19:24:45.072Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/df/77/a43bb2454efe99eae240bc42334232eaf17a637e5e5fd2c5775d9eef86f4/baseten_loops-0.39.2.tar.gz", hash = "sha256:7bc5bf0a6cecc19df06e5393ee5ac9f668a9a94e47b49f77eb888359d4b0e2c2", size = 441114, upload-time = "2026-12-15T05:59:45.065Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/02/6a/2fbf726f9130bfae110d9f3349e4608dad342700ca70ad53689493046f51/baseten_loops-0.33.0-py3-none-any.whl", hash = "sha256:16a16d9ed8f9f17e98bdb5d013e669ea3f42f5e49f110ac4f8567052db50ffab", size = 119379, upload-time = "2026-11-04T19:24:43.511Z" },
+    { url = "https://files.pythonhosted.org/packages/98/45/595b65891a0c83f92eb7c87e39c09fcf8526593b5e0adf5de905869a585e/baseten_loops-0.39.2-py3-none-any.whl", hash = "sha256:57ad1acd1dd49e772254ecf14041fd83ec86553039521956dcc47ea0aafaa170", size = 137578, upload-time = "2026-12-15T05:59:43.81Z" },
+]
+
+[[package]]
+name = "baseten-loops-wire-types"
+version = "0.1.5"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "pydantic" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8a/a9/9f4de85e174408b6526f210482a49346c252acea1952fb39b8d8dfa2c0f9/baseten_loops_wire_types-0.1.5-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:b5b4a9a30d76d02104c2d06faebacc83aae212e47e5d5ec64ebe6d9a6d949f56", size = 535880, upload-time = "2026-12-12T20:53:17.296Z" },
+    { url = "https://files.pythonhosted.org/packages/01/61/17e102ac46f1b73cc4a621ac440208f62d0b3199a8a15f01680e53d07e7c/baseten_loops_wire_types-0.1.5-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:4d50855bed3489c91ee6807b8a3459e97f96fc16406de9839863f7219fe2f253", size = 556260, upload-time = "2026-12-12T20:53:18.615Z" },
+    { url = "https://files.pythonhosted.org/packages/93/3a/7127e01917d069cf9219915264106df35bd70fa7111b72c1dad79672ad8b/baseten_loops_wire_types-0.1.5-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:f260325a9cd5c72641ee56e541df0bcdaf844fbb649b4aec85b0c44294d331d2", size = 594819, upload-time = "2026-12-12T20:53:19.858Z" },
+    { url = "https://files.pythonhosted.org/packages/e8/65/a97ea656658339cddbbf24a9331c542dfddec3199d7b99285775939d4883/baseten_loops_wire_types-0.1.5-cp311-abi3-win_amd64.whl", hash = "sha256:613d8867731febfa14305069a96b448c4515ba7bf00621abfb99762537e32b1c", size = 507206, upload-time = "2026-12-12T20:53:21.506Z" },
 ]
 
 [[package]]
@@ -880,15 +898,15 @@ wheels = [
 
 [[package]]
 name = "httpcore2"
-version = "2.13.0"
+version = "2.18.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "h11" },
     { name = "truststore" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/15/8c/e925b1c92018abb3a1863ce1549d76d2381e334d21d65d4ac8f65dabd78a/httpcore2-2.13.0.tar.gz", hash = "sha256:2adc8be4fb285fbcd6d894298db3b52c177e74b6674eda3a76bd36be3292a3db", size = 67740, upload-time = "2026-09-14T14:18:04.717Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5b/0a/1876043c01e3b70e99f7191e7ee27d7814ce78c53bbd45192fe49b4b1f1d/httpcore2-2.18.1.tar.gz", hash = "sha256:102fedc5041ea203b7776445c5a3a41566d8225b030a4bb33cd9c7486645cd5e", size = 72736, upload-time = "2026-12-07T12:51:55.224Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7e/0d/117a771a2bb91df334b66bf4da14cd02f21aefbcfe53180f336ce55e8f90/httpcore2-2.13.0-py3-none-any.whl", hash = "sha256:35ae5be347aa40467b4a5dc032ac67ebb6d27189fc97e8cebcf99616f6a1bb9e", size = 83162, upload-time = "2026-09-14T14:18:02.529Z" },
+    { url = "https://files.pythonhosted.org/packages/3a/99/f09b0debe5548a1c72bda118309d664b281d463670d7afc54094e21784ab/httpcore2-2.18.1-py3-none-any.whl", hash = "sha256:7efa2a2bb6ee1c499859276252e65083b7ac434f9781a96c9a6d7178b9eec252", size = 87299, upload-time = "2026-12-07T12:51:52.188Z" },
 ]
 
 [[package]]
@@ -950,7 +968,7 @@ wheels = [
 
 [[package]]
 name = "httpx2"
-version = "2.13.0"
+version = "2.18.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio", marker = "sys_platform != 'emscripten'" },
@@ -960,9 +978,14 @@ dependencies = [
     { name = "truststore", marker = "sys_platform != 'emscripten'" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b9/a0/e9deef4654132857b5a5dbe4eddd0ac59c2814500e11f2f5044cd81103ee/httpx2-2.13.0.tar.gz", hash = "sha256:81bd07dc67a3701729ef1f777a3c00c915d4539604fdb5afd327f8682f6b7b44", size = 100290, upload-time = "2026-09-14T14:18:05.486Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/07/34/15ac43ec1628a2528169ae86189ebdfa59bf7987e75fe3060a858f3c0902/httpx2-2.18.1.tar.gz", hash = "sha256:f88c9d269efd0b6ee4a8e646a58d2729e91deca8573c99b735de5c9623cb58d6", size = 106142, upload-time = "2026-12-07T12:51:56.39Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fe/d1/a0c72b0e006df654709fbc366cc5bcb53e5aee13e1e3395152c6dd293376/httpx2-2.13.0-py3-none-any.whl", hash = "sha256:fc12720cedf72faa26cca6b4ca394e05c894e7d7933fc45cafe767960804e49a", size = 95565, upload-time = "2026-09-14T14:18:03.553Z" },
+    { url = "https://files.pythonhosted.org/packages/ec/bc/be583006efe6a5bd50d64d3bbbea90d2bd42a5541868eda4d13359e17d18/httpx2-2.18.1-py3-none-any.whl", hash = "sha256:72412b3d2491b60287ed0d261b197e3b1b884212a2054925cc486a8f3d878372", size = 99428, upload-time = "2026-12-07T12:51:53.786Z" },
+]
+
+[package.optional-dependencies]
+http2 = [
+    { name = "h2" },
 ]
 
 [[package]]
@@ -2636,7 +2659,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "baseten-loops", specifier = "==0.33.0" },
+    { name = "baseten-loops", specifier = "==0.39.2" },
     { name = "datasets", specifier = ">=5.0.1,<6" },
     { name = "deepagents", specifier = "==0.7.14" },
     { name = "fireworks-ai", extras = ["training"], specifier = "==1.2.30" },

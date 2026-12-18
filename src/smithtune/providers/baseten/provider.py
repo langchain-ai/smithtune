@@ -20,7 +20,7 @@ from smithtune.inference_contract import InferenceContract
 from smithtune.capabilities import open_without_redirects, preflight_model
 from smithtune.models import resolve_model_options, resolve_prepared_model
 from smithtune.rendering import load_training_renderer, render_row_tokens, resolve_rendering_model
-from smithtune.providers.baseten import CAPACITY
+from smithtune.providers.baseten import CAPACITY, client_info
 from smithtune.providers.base import (
     CommonSFTSettings,
     ModelOptions,
@@ -1072,7 +1072,7 @@ class BasetenProvider:
             service_factory = self._service_factory or loops_types.ServiceClient
             # "dedicated" availability means capacity that is never preempted, in
             # contrast to spot; it does not choose dedicated over serverless.
-            service = service_factory(availability_model="dedicated")
+            service = service_factory(availability_model="dedicated", client_info=client_info())
             session_id = validate_resource_id(service.session_id, kind="session")
             result["session_id"] = session_id
             update_state(baseten_session_id=session_id)
