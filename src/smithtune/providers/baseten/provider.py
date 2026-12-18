@@ -16,6 +16,8 @@ from typing import Any
 import urllib.error
 import urllib.request
 
+import httpx2 as httpx
+
 from smithtune.inference_contract import InferenceContract
 from smithtune.capabilities import open_without_redirects, preflight_model
 from smithtune.models import resolve_model_options, resolve_prepared_model
@@ -500,16 +502,11 @@ def _is_transient_remote_failure(failure: BaseException) -> bool:
     ):
         return True
 
-    try:
-        import httpx
-    except ImportError:
-        pass
-    else:
-        if isinstance(failure, httpx.HTTPStatusError):
-            response = getattr(failure, "response", None)
-            return getattr(response, "status_code", None) in _TRANSIENT_HTTP_STATUS
-        if isinstance(failure, httpx.TransportError):
-            return True
+    if isinstance(failure, httpx.HTTPStatusError):
+        response = getattr(failure, "response", None)
+        return getattr(response, "status_code", None) in _TRANSIENT_HTTP_STATUS
+    if isinstance(failure, httpx.TransportError):
+        return True
 
     try:
         from baseten.loops import ServerShutdownError

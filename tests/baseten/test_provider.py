@@ -892,7 +892,7 @@ def test_idempotent_remote_calls_retry_only_transient_statuses():
 def test_idempotent_remote_calls_retry_installed_transient_exception_types(
     failure_kind: str,
 ):
-    import httpx
+    import httpx2 as httpx
     from baseten.loops import ServerShutdownError
 
     request = httpx.Request("GET", "https://example.invalid/status")
@@ -1706,7 +1706,7 @@ def test_provisioning_failure_records_the_sessions_only_run(tmp_path: Path):
 def test_trainer_creation_http_errors_repeat_basetens_reason(
     tmp_path: Path, status, headers, expected
 ):
-    import httpx
+    import httpx2 as httpx
 
     _write_prepared_dataset(tmp_path)
     service = FakeService(FakeTrainer())
