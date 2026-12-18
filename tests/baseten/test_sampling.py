@@ -231,6 +231,7 @@ def test_control_transport_single_attempt_redacts_error_body_and_uses_api_key(mo
     assert "private-key" not in str(error.value)
     assert len(requests) == 1
     assert requests[0].get_header("Authorization") == "Api-Key private-key"
+    assert requests[0].get_header("User-agent") == f"smithtune/{get_version()}"
     assert json.loads(requests[0].data) == {"session_id": "session-1"}
 
 

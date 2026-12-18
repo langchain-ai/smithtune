@@ -380,7 +380,7 @@ def fetch_model_capability(
         raise BasetenRuntimeError("BASETEN_API_KEY is required for preflight")
     request = urllib.request.Request(
         BASETEN_CAPABILITIES_URL,
-        headers={"Accept": "application/json", "Authorization": f"Api-Key {resolved_key}"},
+        headers={"Accept": "application/json", "Authorization": f"Api-Key {resolved_key}", "User-Agent": client_info()},
         method="GET",
     )
     def read_payload() -> bytes:
@@ -565,6 +565,7 @@ class _BasetenManagement:
                 "Accept": "application/json",
                 "Authorization": f"Api-Key {self._api_key}",
                 "Content-Type": "application/json",
+                "User-Agent": client_info(),
             },
             method=method,
         )

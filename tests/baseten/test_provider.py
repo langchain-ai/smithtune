@@ -390,15 +390,17 @@ def test_capability_preflight_accepts_the_pinned_model_and_context():
         ]
     }
 
+    requests = []
     capability = baseten.fetch_model_capability(
         "Qwen/Qwen3.8-27B",
         131_072,
         api_key="fake-key",
-        opener=lambda request, timeout: io.BytesIO(json.dumps(response).encode()),
+        opener=lambda request, timeout: requests.append(request) or io.BytesIO(json.dumps(response).encode()),
     )
 
     assert capability.model_name == "Qwen/Qwen3.8-27B"
     assert capability.max_context_length == 262_144
+    assert requests[0].get_header("User-agent") == f"smithtune/{get_version()}"
 
 
 def test_capability_preflight_refuses_a_missing_model():

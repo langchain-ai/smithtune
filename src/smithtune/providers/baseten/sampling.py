@@ -92,7 +92,8 @@ def _request(method: str, path: str, body: dict | None = None) -> dict:
     request = urllib.request.Request(
         API_ROOT + path, method=method,
         data=json.dumps(body).encode() if body is not None else None,
-        headers={"Authorization": f"Api-Key {key}", "Content-Type": "application/json", "Accept": "application/json"},
+        headers={"Authorization": f"Api-Key {key}", "Content-Type": "application/json", "Accept": "application/json",
+                 "User-Agent": client_info()},
     )
     try:
         with open_without_redirects(request, timeout=300 if method == "POST" else 60) as response:

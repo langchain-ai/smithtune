@@ -12,7 +12,11 @@ CAPACITY = "baseten_default"
 
 
 def client_info() -> str:
-    """Name smithtune and its version in the User-Agent of every Loops request."""
+    """Name smithtune and its version in the User-Agent of every Baseten request.
+
+    The Loops SDK appends its own product token, so requests smithtune sends
+    directly carry this value alone and stay distinguishable from SDK requests.
+    """
     return f"smithtune/{get_version()}"
 
 
