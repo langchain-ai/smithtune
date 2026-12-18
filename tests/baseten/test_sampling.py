@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from smithtune.providers.baseten import sampling
+from smithtune import get_version
+from smithtune.providers.baseten import client_info, sampling
 from smithtune.artifacts import _json_dump
 from smithtune.providers.base import PipelineError
 from smithtune.providers.baseten.provider import DEFAULT_MODEL
@@ -230,6 +231,7 @@ def test_control_transport_single_attempt_redacts_error_body_and_uses_api_key(mo
     assert "private-key" not in str(error.value)
     assert len(requests) == 1
     assert requests[0].get_header("Authorization") == "Api-Key private-key"
+    assert requests[0].get_header("User-agent") == f"smithtune/{get_version()}"
     assert json.loads(requests[0].data) == {"session_id": "session-1"}
 
 
@@ -277,12 +279,29 @@ def test_sdk_client_is_pinned_to_saved_weights_with_no_live_trainer(monkeypatch)
     assert calls[0]["session_id"] == "session1"
     assert calls[0]["sampler_id"] == "sampler1"
     assert calls[0]["ready_timeout"] == 12
+    assert calls[0]["client_info"] == f"smithtune/{get_version()}"
     assert "run_id" not in calls[0]
     assert "min_policy_version" not in calls[0]
     assert calls[0]["deployment"].api_base_url == sampling.API_ROOT
     with pytest.raises(PipelineError, match="invalid sampler URL"):
         service.connect({**resource, "base_url": "https://untrusted.example/sync"}, DEFAULT_MODEL, "session1", 12)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "version",
+    [get_version(), "10.10.10rc10.post10.dev1000"],
+    ids=["installed", "longest release version"],
+)
+def test_loops_accepts_smithtune_client_info(monkeypatch, version):
+    """The SDK rejects a malformed ``client_info``, so a version it refuses would stop every run."""
+    from baseten.loops.sampling_client import SamplingClient, deployment_from_sampler
+
+    monkeypatch.setattr("smithtune.providers.baseten.get_version", lambda: version)
+    SamplingClient(
+        api_key="test", client_info=client_info(), base_model=DEFAULT_MODEL.base_model,
+        deployment=deployment_from_sampler(DEDICATED, sampling.API_ROOT),
+    )
 
 
 @pytest.mark.parametrize("resource,deployment_type", [
