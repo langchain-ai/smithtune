@@ -24,7 +24,8 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
   "fireworks-training-cookbook==2026.11.5.2",
   "fireworks-ai[training]==1.2.30",
-  "baseten-loops==0.33.0",
+  "baseten-loops==0.39.2",
+  "httpx2==2.18.1",
   "jsonschema==4.26.0",
   "langsmith==0.12.4",
   "referencing==0.37.0",

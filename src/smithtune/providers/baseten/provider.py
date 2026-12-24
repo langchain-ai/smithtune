@@ -16,11 +16,13 @@ from typing import Any
 import urllib.error
 import urllib.request
 
+import httpx2 as httpx
+
 from smithtune.inference_contract import InferenceContract
 from smithtune.capabilities import open_without_redirects, preflight_model
 from smithtune.models import resolve_model_options, resolve_prepared_model
 from smithtune.rendering import load_training_renderer, render_row_tokens, resolve_rendering_model
-from smithtune.providers.baseten import CAPACITY
+from smithtune.providers.baseten import CAPACITY, client_info
 from smithtune.providers.base import (
     CommonSFTSettings,
     ModelOptions,
@@ -378,7 +380,7 @@ def fetch_model_capability(
         raise BasetenRuntimeError("BASETEN_API_KEY is required for preflight")
     request = urllib.request.Request(
         BASETEN_CAPABILITIES_URL,
-        headers={"Accept": "application/json", "Authorization": f"Api-Key {resolved_key}"},
+        headers={"Accept": "application/json", "Authorization": f"Api-Key {resolved_key}", "User-Agent": client_info()},
         method="GET",
     )
     def read_payload() -> bytes:
@@ -500,16 +502,11 @@ def _is_transient_remote_failure(failure: BaseException) -> bool:
     ):
         return True
 
-    try:
-        import httpx
-    except ImportError:
-        pass
-    else:
-        if isinstance(failure, httpx.HTTPStatusError):
-            response = getattr(failure, "response", None)
-            return getattr(response, "status_code", None) in _TRANSIENT_HTTP_STATUS
-        if isinstance(failure, httpx.TransportError):
-            return True
+    if isinstance(failure, httpx.HTTPStatusError):
+        response = getattr(failure, "response", None)
+        return getattr(response, "status_code", None) in _TRANSIENT_HTTP_STATUS
+    if isinstance(failure, httpx.TransportError):
+        return True
 
     try:
         from baseten.loops import ServerShutdownError
@@ -568,6 +565,7 @@ class _BasetenManagement:
                 "Accept": "application/json",
                 "Authorization": f"Api-Key {self._api_key}",
                 "Content-Type": "application/json",
+                "User-Agent": client_info(),
             },
             method=method,
         )
@@ -1072,7 +1070,7 @@ class BasetenProvider:
             service_factory = self._service_factory or loops_types.ServiceClient
             # "dedicated" availability means capacity that is never preempted, in
             # contrast to spot; it does not choose dedicated over serverless.
-            service = service_factory(availability_model="dedicated")
+            service = service_factory(availability_model="dedicated", client_info=client_info())
             session_id = validate_resource_id(service.session_id, kind="session")
             result["session_id"] = session_id
             update_state(baseten_session_id=session_id)
