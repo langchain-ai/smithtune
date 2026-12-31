@@ -10,6 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from smithtune import get_version
 from smithtune.providers.baseten import deployment
 from smithtune.inference import BasetenEndpoint
 from smithtune.providers.base import PipelineError
@@ -309,6 +310,7 @@ def test_control_transport_uses_redirect_safe_opener_and_exact_origin(monkeypatc
     request = opener.call_args.args[0]
     assert request.full_url == url
     assert request.get_header("Authorization") == "Bearer test-key"
+    assert request.get_header("User-agent") == f"smithtune/{get_version()}"
     assert opener.call_args.kwargs == {"timeout": 60}
 
 

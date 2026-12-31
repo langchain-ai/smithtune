@@ -17,7 +17,7 @@ from typing import Any
 from smithtune.artifacts import _json_dump, _load_json, _utc_now
 from smithtune.capabilities import open_without_redirects
 from smithtune.providers.base import PipelineError
-from smithtune.providers.baseten import require_api_key
+from smithtune.providers.baseten import client_info, require_api_key
 from smithtune.run_artifacts import load_checkpoint_context, require_matching_base_model, validation_at_step
 from smithtune.rendering import load_training_renderer
 
@@ -92,7 +92,8 @@ def _request(method: str, path: str, body: dict | None = None) -> dict:
     request = urllib.request.Request(
         API_ROOT + path, method=method,
         data=json.dumps(body).encode() if body is not None else None,
-        headers={"Authorization": f"Api-Key {key}", "Content-Type": "application/json", "Accept": "application/json"},
+        headers={"Authorization": f"Api-Key {key}", "Content-Type": "application/json", "Accept": "application/json",
+                 "User-Agent": client_info()},
     )
     try:
         with open_without_redirects(request, timeout=300 if method == "POST" else 60) as response:
@@ -152,7 +153,7 @@ class _SamplerService:
                 or url.username or url.password or url.port not in (None, 443) or url.query or url.fragment):
             raise PipelineError("Baseten returned an invalid sampler URL; inspect sampler.json")
         return SamplingClient(
-            api_key=os.environ["BASETEN_API_KEY"], base_model=model.base_model,
+            api_key=os.environ["BASETEN_API_KEY"], client_info=client_info(), base_model=model.base_model,
             deployment=deployment_from_sampler(resource, API_ROOT),
             sampler_id=resource["id"], session_id=session_id,
             checkpoint_path=resource.get("checkpoint"), ready_timeout=ready_timeout,

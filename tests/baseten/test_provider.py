@@ -13,7 +13,7 @@ import urllib.parse
 
 import pytest
 
-from smithtune import dataset
+from smithtune import dataset, get_version
 from smithtune.providers.baseten import CAPACITY, provider as baseten
 from smithtune.providers.base import CommonSFTSettings, ModelOptions, ModelSpec, PipelineError, TrainingOptions
 
@@ -390,15 +390,17 @@ def test_capability_preflight_accepts_the_pinned_model_and_context():
         ]
     }
 
+    requests = []
     capability = baseten.fetch_model_capability(
         "Qwen/Qwen3.8-27B",
         131_072,
         api_key="fake-key",
-        opener=lambda request, timeout: io.BytesIO(json.dumps(response).encode()),
+        opener=lambda request, timeout: requests.append(request) or io.BytesIO(json.dumps(response).encode()),
     )
 
     assert capability.model_name == "Qwen/Qwen3.8-27B"
     assert capability.max_context_length == 262_144
+    assert requests[0].get_header("User-agent") == f"smithtune/{get_version()}"
 
 
 def test_capability_preflight_refuses_a_missing_model():
@@ -892,7 +894,7 @@ def test_idempotent_remote_calls_retry_only_transient_statuses():
 def test_idempotent_remote_calls_retry_installed_transient_exception_types(
     failure_kind: str,
 ):
-    import httpx
+    import httpx2 as httpx
     from baseten.loops import ServerShutdownError
 
     request = httpx.Request("GET", "https://example.invalid/status")
@@ -963,7 +965,9 @@ def test_train_runs_forward_only_validation_selects_the_best_checkpoint_and_clea
     ]
     assert trainer.closed is True
     assert management.deactivated == ["baseten-run-1"]
-    assert service.service_client_calls == [{"availability_model": "dedicated"}]
+    assert service.service_client_calls == [
+        {"availability_model": "dedicated", "client_info": f"smithtune/{get_version()}"}
+    ]
     assert service.create_calls == [
         {
             "base_model": "Qwen/Qwen3.8-27B",
@@ -1704,7 +1708,7 @@ def test_provisioning_failure_records_the_sessions_only_run(tmp_path: Path):
 def test_trainer_creation_http_errors_repeat_basetens_reason(
     tmp_path: Path, status, headers, expected
 ):
-    import httpx
+    import httpx2 as httpx
 
     _write_prepared_dataset(tmp_path)
     service = FakeService(FakeTrainer())

@@ -9,7 +9,7 @@ from urllib.response import addinfourl
 
 import pytest
 
-from smithtune import dataset, inference, triage_judges
+from smithtune import dataset, get_version, inference, triage_judges
 from smithtune.providers.baseten import provider as baseten
 from smithtune.inference_contract import ContractError, InferenceContract
 from smithtune.providers.fireworks import provider as fireworks
@@ -216,4 +216,5 @@ def test_baseten_management_refuses_redirects_without_forwarding_credentials(
     assert requests[0].full_url == f"{baseten.BASETEN_API_ROOT}/{path}"
     assert requests[0].get_method() == method
     assert requests[0].get_header("Authorization") == "Api-Key test-only-key"
+    assert requests[0].get_header("User-agent") == f"smithtune/{get_version()}"
     assert requests[0].data == (b"{}" if method == "POST" else None)

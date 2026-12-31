@@ -15,7 +15,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from smithtune.artifacts import _json_dump, _load_json, exclusive_output, output_lock
-from smithtune.providers.baseten import require_api_key
+from smithtune.providers.baseten import client_info, require_api_key
 from smithtune.providers.baseten.truss import prepare_deployment
 from smithtune.capabilities import open_without_redirects
 from smithtune.inference import BasetenEndpoint, _baseten_chat_completion
@@ -35,7 +35,8 @@ def _request(method: str, path: str, *, endpoint: BasetenEndpoint | None = None)
     key = require_api_key().strip()
     origin = "https://api.baseten.co" if endpoint is None else endpoint.url.removesuffix("/chat/completions")
     request = urllib.request.Request(origin + path, method=method,
-                                    headers={"Authorization": f"Bearer {key}", "Accept": "application/json"})
+                                    headers={"Authorization": f"Bearer {key}", "Accept": "application/json",
+                                             "User-Agent": client_info()})
     try:
         with open_without_redirects(request, timeout=60) as response:
             result = json.load(response)
